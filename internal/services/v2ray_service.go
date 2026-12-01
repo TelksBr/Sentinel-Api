@@ -263,7 +263,7 @@ func (s *V2RayService) DeleteUsers(uuids []string) models.V2RayUserCreateRespons
 			}
 		}
 	}
-	
+
 	if hasDB {
 		// Modo somente SQLite (sem config.json)
 		for _, uuid := range uuids {
@@ -691,6 +691,30 @@ func (s *V2RayService) getConfigPath() string {
 // GetConfigPath retorna o caminho do config.json detectado (público)
 func (s *V2RayService) GetConfigPath() string {
 	return s.getConfigPath()
+}
+
+// SetConfigPath define o caminho do arquivo de configuração (útil para testes)
+func (s *V2RayService) SetConfigPath(path string) {
+	s.configPath = path
+}
+
+// HasActiveJSONService indica se há um Xray/V2Ray ativo com config.json disponível.
+// Não usa o fallback de getV2RayServiceName, que assume Xray mesmo sem serviço instalado.
+func (s *V2RayService) HasActiveJSONService() bool {
+	if !s.hasConfigFile() {
+		return false
+	}
+	for _, name := range []string{"xray", "v2ray"} {
+		if err := utils.ExecuteCommandQuiet("pgrep", "-x", name); err == nil {
+			s.serviceName = name
+			return true
+		}
+		if output, err := utils.ExecuteCommand("systemctl", "is-active", name); err == nil && strings.TrimSpace(output) == "active" {
+			s.serviceName = name
+			return true
+		}
+	}
+	return false
 }
 
 // loadConfigBytes lê o JSON como bytes preservando ordem original

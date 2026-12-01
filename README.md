@@ -12,8 +12,9 @@ API REST em Go para gerenciamento de usuários SSH e V2Ray/Xray em servidores Li
 - [Referência da API](#referência-da-api)
   - [Health Check](#health-check)
   - [Monitoramento](#monitoramento)
-  - [SSH Users](#ssh-users)
-  - [V2Ray Users](#v2ray-users)
+  - [Usuários Unificados (/user)](#usuários-unificados-user)
+  - [Retrocompatibilidade (/ssh_user e /v2ray_user)](#retrocompatibilidade-ssh_user-e-v2ray_user)
+  - [Estrutura no Sistema (/etc/passwd e /etc/shadow)](#estrutura-no-sistema-etcpasswd-e-etcshadow)
 - [Schemas](#schemas)
 - [Códigos de Erro](#códigos-de-erro)
 - [Exemplos com cURL](#exemplos-com-curl)
@@ -140,7 +141,7 @@ Retorna apenas o número da versão da API.
 
 #### `GET /onlines`
 
-Retorna contadores de usuários SSH, V2Ray, DT-Proto e VTproxy online. Dados em cache com polling em background.
+Retorna contadores de usuários SSH, Xray/V2Ray e VTproxy online. SSH vem do monitor SSH; as sessões Xray/V2Ray vêm exclusivamente dos túneis `xray/*` ou `v2ray/*` em `proxy-server --onlines-json` do VTProxy. Se o VTProxy ou sua consulta JSON não estiver disponível, `v2ray_users` retorna `0`; não há fallback para leitura dos access logs. Os dados ficam em cache por até 10 segundos.
 
 **Autenticação:** Não
 
@@ -149,9 +150,8 @@ Retorna contadores de usuários SSH, V2Ray, DT-Proto e VTproxy online. Dados em 
 {
   "ssh_users": 5,
   "v2ray_users": 12,
-  "dt_proto_users": 8,
   "VTproxy": 3,
-  "total_users": 28
+  "total_users": 20
 }
 ```
 
@@ -159,7 +159,7 @@ Retorna contadores de usuários SSH, V2Ray, DT-Proto e VTproxy online. Dados em 
 
 #### `GET /users/online`
 
-Retorna lista detalhada de usuários online com identificadores e contagens ativas do VTproxy (`/usr/local/bin/proxy-server --onlines-json`).
+Retorna lista detalhada de SSH, sessões Xray/V2Ray e VTproxy. A lista V2Ray é derivada dos túneis ativos cujo serviço começa com `xray/` ou `v2ray/` no detalhe do `proxy-server --onlines-json`. Se a consulta do VTProxy falhar, a lista e a contagem V2Ray ficam vazias/zero. A lista VTproxy contém conexões não classificadas como Xray/V2Ray.
 
 **Autenticação:** Sim
 
@@ -176,19 +176,14 @@ Retorna lista detalhada de usuários online com identificadores e contagens ativ
       "last_connection": "2025-01-15T10:30:00Z"
     }
   ],
-  "dt_proto_users": [
-    { "id": "user123" },
-    { "id": "user456" }
-  ],
   "VTproxy": [
     { "username": "joao", "connections": 2 },
     { "username": "maria", "connections": 1 }
   ],
   "total_ssh": 1,
   "total_v2ray": 1,
-  "total_dt_proto": 2,
   "total_vtproxy": 2,
-  "total_users": 6
+  "total_users": 4
 }
 ```
 
@@ -228,11 +223,21 @@ Retorna uso de CPU e memória RAM do servidor. Lê diretamente de `/proc/meminfo
 
 ---
 
-### SSH Users
+### Usuários Unificados (/user)
 
-#### `POST /ssh_user`
+A API unifica a gestão de contas SSH, V2Ray-only e Híbridas (SSH + V2Ray), persistindo todas as informações diretamente no `/etc/passwd` e `/etc/shadow`.
 
-Cria um ou mais usuários SSH no sistema Linux.
+- **SSH-Only**: Conta tradicional com hash SHA-512 em `/etc/shadow` e shell de túnel (`/bin/false` ou `/bin/bash`).
+- **V2Ray-Only**: Sem senha (`!` no shadow) e sem acesso interativo SSH (`/usr/sbin/nologin`). Seu UUID é armazenado no campo GECOS do `/etc/passwd`.
+- **Híbrido (SSH + V2Ray)**: Possui acesso SSH funcional com senha e UUID associado no campo GECOS (`<uuid>,limit=N`).
+- **Validade coordenada**: a conta Linux expira pelo `/etc/shadow`; quando há Xray/V2Ray ativo e `config.json` detectado, a validade e o ciclo de vida do UUID também são sincronizados no JSON. O Xray/V2Ray recebe reload, com restart apenas como fallback. O VTProxy lê/remove a conta Unix sem reinicialização.
+- **Identificação Flexível**: Endpoints que recebem `:username` (como PUT, disable, enable, delete) aceitam transparentemente tanto o **nome do usuário** quanto o **UUID**.
+
+---
+
+#### `POST /user` *(ou alias `POST /ssh_user`)*
+
+Cria um ou mais usuários (SSH, V2Ray-only ou Híbridos) no sistema Linux.
 
 **Autenticação:** Sim
 
@@ -240,23 +245,34 @@ Cria um ou mais usuários SSH no sistema Linux.
 
 | Campo | Tipo | Obrigatório | Validação | Descrição |
 |-------|------|-------------|-----------|-----------|
-| `username` | string | Sim | 3-32 chars, alfanumérico | Nome do usuário |
-| `password` | string | Sim | min 4 chars | Senha |
-| `limit` | int | Não | min 0 | Limite de conexões (0 = ilimitado) |
-| `validate` | int | Sim | min 1 | Dias de validade |
-| `is_test` | bool | Não | — | Se é usuário de teste |
+| `username` | string | Sim | 3-32 chars, alfanumérico | Nome do usuário Linux |
+| `password` | string | Opcional* | min 4 chars | Senha (*obrigatório para SSH e Híbrido; omitido em V2Ray-only) |
+| `uuid` | string | Opcional* | UUID v4 | Identificador V2Ray (*obrigatório para V2Ray-only e Híbrido) |
+| `validate` | int | Sim | min 1 | Dias de validade (gravado no `/etc/shadow`) |
+| `limit` | int | Não | min 0 | Limite de conexões simultâneas (0 = ilimitado) |
+| `is_test` | bool | Não | — | Se é usuário temporário |
 | `time` | int | Não | min 0 | Horas para remoção automática |
 
-**Request:**
+**Exemplo de Request (criando SSH, V2Ray-only e Híbrido em lote):**
 ```json
 [
   {
-    "username": "usuario1",
+    "username": "usuario_ssh",
     "password": "senha123456",
-    "limit": 0,
-    "validate": 30,
-    "is_test": false,
-    "time": 0
+    "limit": 2,
+    "validate": 30
+  },
+  {
+    "username": "cliente_v2ray",
+    "uuid": "550e8400-e29b-41d4-a716-446655440000",
+    "validate": 30
+  },
+  {
+    "username": "cliente_hibrido",
+    "password": "senha123456",
+    "uuid": "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+    "limit": 3,
+    "validate": 60
   }
 ]
 ```
@@ -267,32 +283,18 @@ Cria um ou mais usuários SSH no sistema Linux.
   "error": false,
   "message": "All users created successfully",
   "details": [
-    {
-      "username": "usuario1",
-      "success": true,
-      "message": "User created successfully"
-    }
-  ]
-}
-```
-
-**Resposta `200` (parcial):**
-```json
-{
-  "error": true,
-  "message": "Some users failed to be created",
-  "details": [
-    { "username": "usuario1", "success": true, "message": "User created successfully" },
-    { "username": "root", "success": false, "message": "Reserved username cannot be used: root" }
+    { "username": "usuario_ssh", "success": true, "message": "User created successfully" },
+    { "username": "cliente_v2ray", "success": true, "message": "User created successfully" },
+    { "username": "cliente_hibrido", "success": true, "message": "User created successfully" }
   ]
 }
 ```
 
 ---
 
-#### `POST /ssh_user/test`
+#### `POST /user/test` *(ou alias `POST /ssh_user/test` ou `POST /v2ray/test`)*
 
-Cria um usuário SSH temporário com remoção automática agendada.
+Cria um usuário temporário (SSH, V2Ray-only ou Híbrido) com agendamento automático de remoção no cronjob interno.
 
 **Autenticação:** Sim
 
@@ -301,15 +303,16 @@ Cria um usuário SSH temporário com remoção automática agendada.
 | Campo | Tipo | Obrigatório | Validação | Descrição |
 |-------|------|-------------|-----------|-----------|
 | `username` | string | Sim | 3-32 chars, alfanumérico | Nome do usuário |
-| `password` | string | Sim | min 4 chars | Senha |
+| `password` | string | Opcional | min 4 chars | Senha (se omitido com `uuid`, cria V2Ray-only) |
+| `uuid` | string | Opcional | UUID v4 | Identificador V2Ray |
 | `time` | int | Sim | min 1, máx 72 | Horas até remoção automática |
-| `limit` | int | Não | min 0 | Limite de conexões (0 = ilimitado, padrão 0) |
+| `limit` | int | Não | min 0 | Limite de conexões (padrão 0 = ilimitado) |
 
 **Request:**
 ```json
 {
   "username": "teste1",
-  "password": "senha123456",
+  "uuid": "550e8400-e29b-41d4-a716-446655440000",
   "time": 2,
   "limit": 1
 }
@@ -328,37 +331,42 @@ Cria um usuário SSH temporário com remoção automática agendada.
 
 ---
 
-#### `PUT /ssh_user/:username`
+#### `PUT /user/:username` *(ou alias `PUT /ssh_user/:username` ou `PUT /v2ray_user/:uuid`)*
 
-Atualiza senha, validade e/ou limite de conexões simultâneas de um usuário SSH. Aceita qualquer combinação dos campos na mesma requisição.
+Atualiza senha, validade, limite de conexões simultâneas e/ou UUID de um usuário. Aceita qualquer combinação dos campos na mesma requisição.
 
-> O limite é persistido diretamente no campo **GECOS** do `/etc/passwd` no formato `limit=N` (ex: `limit=2`), permitindo que proxies e aplicações leiam a restrição de conexões sem necessidade de privilégios de root.
+> **Dica:** O parâmetro da rota aceita tanto o **nome de usuário** quanto o **UUID**!
 
 **Autenticação:** Sim
 
-**Path params:** `username` — nome do usuário
+**Path params:** `username` — nome do usuário Linux ou UUID v4
 
 **Request Body:**
 
 | Campo | Tipo | Obrigatório | Validação | Descrição |
 |-------|------|-------------|-----------|-----------|
-| `password` | string | Não | min 4 chars | Nova senha |
-| `validate` | int | Não | min 1 | Novos dias de validade |
-| `limit` | int | Não | min 0 | Limite de conexões simultâneas (0 = ilimitado) |
+| `password` | string | Não | min 4 chars | Nova senha (atualiza hash no `/etc/shadow`) |
+| `validate` | int | Não | min 1 | Novos dias de validade (atualiza expiração no `/etc/shadow`) |
+| `limit` | int | Não | min 0 | Limite de conexões (preserva UUID no GECOS) |
+| `uuid` | string | Não | UUID v4 | Novo UUID (preserva limite no GECOS) |
 
-> Envie um ou múltiplos campos. Se mais de um for enviado, a API executa as operações e retorna o array de resultados.
-
-**Request (apenas limite):**
+**Exemplo (atualizando validade por UUID):**
+`PUT /user/550e8400-e29b-41d4-a716-446655440000`
 ```json
-{ "limit": 2 }
+{ "validate": 60 }
 ```
 
 **Resposta `200`:**
 ```json
-{ "username": "usuario1", "success": true, "message": "Connection limit updated successfully" }
+{
+  "username": "cliente_v2ray",
+  "success": true,
+  "message": "Expiration date updated successfully"
+}
 ```
 
-**Request (senha, validade e limite):**
+**Exemplo (atualizando múltiplos campos por username):**
+`PUT /user/usuario1`
 ```json
 { "password": "nova_senha123", "validate": 90, "limit": 3 }
 ```
@@ -378,22 +386,22 @@ Atualiza senha, validade e/ou limite de conexões simultâneas de um usuário SS
 
 ---
 
-#### `PUT /ssh_user/disable/:username`
+#### `PUT /user/disable/:username` *(alias `/ssh_user/disable/:username`; descontinuado)*
 
-Desabilita um usuário SSH (bloqueia login, define shell como nologin).
+Esta rota está descontinuada e retorna `410 Gone`. O alias legado `/v2ray_user/disable/:uuid` continua operando diretamente no JSON/SQLite V2Ray, sem atualizar a conta Unix; para contas consumidas por autenticação via `/etc/passwd`, não use essa rota como substituta do bloqueio unificado.
 
 **Autenticação:** Sim
 
-**Resposta `200`:**
+**Resposta `410`:**
 ```json
-{ "username": "usuario1", "success": true, "message": "User disabled successfully" }
+{ "username": "usuario1", "success": false, "message": "Rota descontinuada: a desativação de usuários foi descontinuada e não deve ser utilizada" }
 ```
 
 ---
 
-#### `PUT /ssh_user/enable/:username`
+#### `PUT /user/enable/:username` *(alias `/ssh_user/enable/:username`)*
 
-Reabilita um usuário SSH desabilitado.
+Reabilita a conta Unix. Aceita username ou UUID. O alias legado `/v2ray_user/enable/:uuid` atua somente no JSON/SQLite V2Ray e não é o mesmo fluxo.
 
 **Autenticação:** Sim
 
@@ -410,15 +418,15 @@ Reabilita um usuário SSH desabilitado.
 
 ---
 
-#### `POST /ssh_user/delete`
+#### `POST /user/delete` *(ou alias `POST /ssh_user/delete` ou `POST /v2ray_user/delete`)*
 
-Deleta um ou mais usuários SSH (mata processos, remove do sistema).
+Deleta um ou mais usuários (encerra processos ativos e remove do sistema). A lista pode conter **nomes de usuário**, **UUIDs**, ou uma combinação de ambos.
 
 **Autenticação:** Sim
 
-**Request Body** — Array de strings (usernames):
+**Request Body** — Array de strings (usernames e/ou UUIDs) ou objeto `{"uuids": [...]}`:
 ```json
-["usuario1", "usuario2"]
+["usuario1", "550e8400-e29b-41d4-a716-446655440000"]
 ```
 
 **Resposta `200`:**
@@ -428,16 +436,39 @@ Deleta um ou mais usuários SSH (mata processos, remove do sistema).
   "message": "All users deleted successfully",
   "details": [
     { "username": "usuario1", "success": true, "message": "User deleted successfully" },
-    { "username": "usuario2", "success": true, "message": "User deleted successfully" }
+    { "username": "cliente_v2ray", "success": true, "message": "User deleted successfully" }
   ]
 }
 ```
 
 ---
 
-#### `POST /ssh_user/delete_all`
+#### `POST /user/delete_expired` *(ou alias `POST /ssh_user/delete_expired`)*
 
-Deleta todos os usuários SSH (exceto usuários de sistema reservados).
+Deleta todos os usuários expirados do servidor (calculado diretamente a partir de `/etc/shadow`), removendo contas SSH e V2Ray expiradas de forma unificada.
+
+**Autenticação:** Sim
+
+**Resposta `200`:**
+```json
+{
+  "error": false,
+  "message": "2 usuário(s) expirado(s) deletado(s) com sucesso",
+  "details": [
+    { "username": "usuario1", "success": true, "message": "User deleted successfully (expired)" },
+    { "username": "cliente_v2ray", "success": true, "message": "User deleted successfully (expired)" }
+  ],
+  "total_before": 15,
+  "total_deleted": 2,
+  "total_after": 13
+}
+```
+
+---
+
+#### `POST /user/delete_all` *(alias `/ssh_user/delete_all`)*
+
+Deleta todos os usuários criados no servidor (exceto contas reservadas do sistema).
 
 **Autenticação:** Sim
 
@@ -457,158 +488,40 @@ Deleta todos os usuários SSH (exceto usuários de sistema reservados).
 
 ---
 
-### V2Ray Users
+### Retrocompatibilidade (/ssh_user e /v2ray_user)
 
-#### `POST /v2ray_user`
+Para manter compatibilidade de rotas e payloads com painéis existentes, com diferenças de comportamento indicadas abaixo:
 
-Cria um ou mais usuários V2Ray/Xray. Insere o client em todos os inbounds da config.
+1. **Rotas `/ssh_user/*`**:
+   - Mapeadas diretamente para os handlers unificados.
+   - Suportam as mesmas funcionalidades de `/user`.
 
-**Autenticação:** Sim
-
-**Request Body** — Array de objetos:
-
-| Campo | Tipo | Obrigatório | Validação | Descrição |
-|-------|------|-------------|-----------|-----------|
-| `uuid` | string | Sim | UUID v4 | UUID único do usuário |
-| `expiration_date` | string | Sim | ISO 8601 / RFC 3339 | Data de expiração |
-
-**Request:**
-```json
-[
-  {
-    "uuid": "550e8400-e29b-41d4-a716-446655440000",
-    "expiration_date": "2026-12-31T23:59:59Z"
-  }
-]
-```
-
-**Resposta `200`:**
-```json
-{
-  "error": false,
-  "message": "Usuarios criados com sucesso",
-  "users": [
-    {
-      "uuid": "550e8400-e29b-41d4-a716-446655440000",
-      "email": "v2ray_550e8400@gmail.com",
-      "expiration_date": "2026-12-31T23:59:59Z"
-    }
-  ]
-}
-```
+2. **Rotas `/v2ray_user/*`**:
+   - `POST /v2ray_user`: aceita o payload clássico (`[{"uuid": "...", "expiration_date": "..."}]`) e cria a conta no `/etc/passwd` e `/etc/shadow`; se um Xray/V2Ray estiver ativo com JSON configurado, também grava o cliente no JSON.
+   - `PUT /v2ray_user/:uuid`: atualiza a validade do usuário resolvendo o UUID diretamente no shadow.
+   - `PUT /v2ray_user/disable/:uuid` e `PUT /v2ray_user/enable/:uuid`: mantêm os handlers legados que alteram o JSON/SQLite V2Ray; não alteram `/etc/passwd` nem `/etc/shadow`.
+   - `POST /v2ray_user/delete`: aceita `{"uuids": [...]}` ou array de strings e remove os usuários do Linux.
+   - `POST /v2ray_user/delete_all`: remove apenas contas Unix associadas a UUIDs, preservando contas SSH-only.
 
 ---
 
-#### `POST /v2ray/test`
+### Estrutura no Sistema (/etc/passwd e /etc/shadow)
 
-Cria usuário V2Ray de teste com remoção automática agendada.
+Toda a persistência é mantida de forma nativa no Linux:
 
-**Autenticação:** Sim
+#### Formato do `/etc/passwd`
 
-**Request Body:** Mesmo formato de `POST /v2ray_user` (array).
+O campo GECOS (5º campo) guarda o UUID e o Limite de conexões de forma interoperável:
 
----
+| Tipo de Conta | Exemplo em `/etc/passwd` | Shell | Acesso SSH |
+|---------------|--------------------------|-------|------------|
+| **SSH-Only** | `user1:x:1001:1001:limit=2:/nonexistent:/bin/false` | `/bin/false` | Sim (com senha) |
+| **V2Ray-Only** | `client2:x:1002:1002:550e8400-e29b-41d4-a716-446655440000:/nonexistent:/usr/sbin/nologin` | `/usr/sbin/nologin` | Não (sem shell) |
+| **Híbrido** | `client3:x:1003:1003:550e8400-e29b-41d4-a716-446655440000,limit=3:/nonexistent:/bin/false` | `/bin/false` | Sim (SSH + V2Ray) |
 
-#### `PUT /v2ray_user/:uuid`
+#### Formato do `/etc/shadow`
 
-Atualiza a validade de um usuário V2Ray.
-
-**Autenticação:** Sim
-
-**Path params:** `uuid` — UUID v4 do usuário
-
-**Request Body:**
-
-| Campo | Tipo | Obrigatório | Validação | Descrição |
-|-------|------|-------------|-----------|-----------|
-| `validate` | int | Sim | min 1 | Novos dias de validade |
-
-**Request:**
-```json
-{ "validate": 60 }
-```
-
-**Resposta `200`:**
-```json
-{
-  "uuid": "550e8400-e29b-41d4-a716-446655440000",
-  "email": "v2ray_550e8400@gmail.com",
-  "expiration_date": "2026-12-31T23:59:59Z",
-  "success": true,
-  "message": "Validade atualizada com sucesso"
-}
-```
-
----
-
-#### `PUT /v2ray_user/disable/:uuid`
-
-Desabilita um usuário V2Ray (remove de todos os inbounds).
-
-**Autenticação:** Sim
-
-**Resposta `200`:**
-```json
-{
-  "uuid": "550e8400-e29b-41d4-a716-446655440000",
-  "success": true,
-  "message": "Usuário desabilitado com sucesso"
-}
-```
-
----
-
-#### `PUT /v2ray_user/enable/:uuid`
-
-Reabilita um usuário V2Ray.
-
-**Autenticação:** Sim
-
-**Request Body (opcional):**
-
-| Campo | Tipo | Obrigatório | Validação | Descrição |
-|-------|------|-------------|-----------|-----------|
-| `expiration_date` | string | Não | ISO 8601 | Nova data de expiração |
-
----
-
-#### `POST /v2ray_user/delete`
-
-Deleta um ou mais usuários V2Ray.
-
-**Autenticação:** Sim
-
-**Request Body:**
-```json
-{
-  "uuids": ["550e8400-e29b-41d4-a716-446655440000"]
-}
-```
-
-**Resposta `200`:**
-```json
-{
-  "error": false,
-  "message": "Usuarios deletados com sucesso",
-  "users": [
-    {
-      "uuid": "550e8400-e29b-41d4-a716-446655440000",
-      "email": "v2ray_550e8400@gmail.com",
-      "expiration_date": "2026-12-31T23:59:59Z"
-    }
-  ]
-}
-```
-
----
-
-#### `POST /v2ray_user/delete_all`
-
-Deleta todos os usuários V2Ray.
-
-**Autenticação:** Sim
-
-**Request Body:** Nenhum
+A validade da conta é gravada no 8º campo do `/etc/shadow` (dias desde 01/01/1970). Para contas V2Ray-only, a senha é gravada como `!`, garantindo que não existe vetor de autenticação via SSH/PAM para aquela conta.
 
 ---
 
@@ -620,16 +533,8 @@ Deleta todos os usuários V2Ray.
 {
   "ssh_users": "int",
   "v2ray_users": "int",
-  "dt_proto_users": "int",
+  "VTproxy": "int",
   "total_users": "int"
-}
-```
-
-### DTProtoUserOnline
-
-```json
-{
-  "id": "string"
 }
 ```
 
@@ -639,15 +544,15 @@ Deleta todos os usuários V2Ray.
 {
   "ssh_users": ["SSHUserOnline"],
   "v2ray_users": ["V2RayUserOnline"],
-  "dt_proto_users": ["DTProtoUserOnline"],
+  "VTproxy": ["VTProxyUserOnline"],
   "total_ssh": "int",
   "total_v2ray": "int",
-  "total_dt_proto": "int",
+  "total_vtproxy": "int",
   "total_users": "int"
 }
 ```
 
-### SSHUserResponse
+### UserResponse (ou SSHUserResponse)
 
 ```json
 {
@@ -657,13 +562,13 @@ Deleta todos os usuários V2Ray.
 }
 ```
 
-### SSHUserCreateResponse
+### UserCreateResponse (ou SSHUserCreateResponse)
 
 ```json
 {
   "error": "boolean",
   "message": "string",
-  "details": ["SSHUserResponse"],
+  "details": ["UserResponse"],
   "total_before": "int (opcional)",
   "total_deleted": "int (opcional)",
   "total_after": "int (opcional)"
@@ -742,40 +647,51 @@ Deleta todos os usuários V2Ray.
 
 ## Exemplos com cURL
 
-### Criar usuário SSH
+### Criar usuários em lote (SSH, V2Ray-Only e Híbrido)
 
 ```bash
-curl -X POST http://localhost:8080/ssh_user \
+curl -X POST http://localhost:8080/user \
   -H "Authorization: Bearer SUA_CHAVE" \
   -H "Content-Type: application/json" \
-  -d '[{"username":"joao","password":"senha123","limit":0,"validate":30,"is_test":false,"time":0}]'
+  -d '[
+    {"username":"joao_ssh","password":"senha123","limit":2,"validate":30},
+    {"username":"maria_v2ray","uuid":"550e8400-e29b-41d4-a716-446655440000","validate":30},
+    {"username":"pedro_hibrido","password":"senha456","uuid":"6ba7b810-9dad-11d1-80b4-00c04fd430c8","limit":3,"validate":60}
+  ]'
 ```
 
-### Atualizar senha e validade
+### Atualizar usuário por Username (senha, validade e limite)
 
 ```bash
-curl -X PUT http://localhost:8080/ssh_user/joao \
+curl -X PUT http://localhost:8080/user/joao_ssh \
   -H "Authorization: Bearer SUA_CHAVE" \
   -H "Content-Type: application/json" \
-  -d '{"password":"nova_senha","validate":60}'
+  -d '{"password":"nova_senha","validate":60,"limit":3}'
 ```
 
-### Deletar usuários SSH
+### Atualizar validade por UUID
 
 ```bash
-curl -X POST http://localhost:8080/ssh_user/delete \
+curl -X PUT http://localhost:8080/user/550e8400-e29b-41d4-a716-446655440000 \
   -H "Authorization: Bearer SUA_CHAVE" \
   -H "Content-Type: application/json" \
-  -d '["joao","maria"]'
+  -d '{"validate":90}'
 ```
 
-### Criar usuário V2Ray
+### Deletar usuários (misturando Usernames e UUIDs)
 
 ```bash
-curl -X POST http://localhost:8080/v2ray_user \
+curl -X POST http://localhost:8080/user/delete \
   -H "Authorization: Bearer SUA_CHAVE" \
   -H "Content-Type: application/json" \
-  -d '[{"uuid":"550e8400-e29b-41d4-a716-446655440000","expiration_date":"2026-12-31T23:59:59Z"}]'
+  -d '["joao_ssh", "550e8400-e29b-41d4-a716-446655440000"]'
+```
+
+### Deletar usuários expirados
+
+```bash
+curl -X POST http://localhost:8080/user/delete_expired \
+  -H "Authorization: Bearer SUA_CHAVE"
 ```
 
 ### Ver usuários online
@@ -834,12 +750,12 @@ go test ./...
 ## Segurança
 
 - **Autenticação** via Bearer token com comparação constant-time (imune a timing attacks)
+- **Contas V2Ray-Only isoladas**: Sem senha (`!` no shadow) e shell `/usr/sbin/nologin`, impedindo autenticação ou shell interativo
 - **Rate limiting** global: 60 req/min por IP
 - **Sanitização** de usernames com validação POSIX (proteção contra command injection)
 - **Nomes reservados** bloqueados (root, admin, sshd, www-data, etc.)
-- **Não usa `bash -c`** para executar comandos — usa `exec.Command` direto com argumentos separados
-- **Mutex** no acesso a arquivos de cronjobs para evitar race conditions
-- **Atomic writes** na limpeza de logs V2Ray (tmp + rename)
+- **Sem execução via shell**: Comandos usam `exec.Command` direto com argumentos isolados
+- **Operações atômicas**: Leitura e escrita direta em `/etc/passwd` e `/etc/shadow` com lock de escrita seguro
 - **TLS nativo** disponível via flags de certificado
 
 ---
@@ -847,40 +763,40 @@ go test ./...
 ## Estrutura do Projeto
 
 ```
-cmd/api/main.go              # Entrypoint
+cmd/api/main.go              # Entrypoint da aplicação
 internal/
   handlers/                  # Controllers HTTP (Gin)
-    ssh_handlers.go          # Handlers SSH
-    v2ray_handlers.go        # Handlers V2Ray
-    monitor_handlers.go      # Handlers de monitoramento
+    ssh_handlers.go          # Handlers unificados de usuários (/user e aliases)
+    monitor_handlers.go      # Handlers de monitoramento de sistema e onlines
     error_handlers.go        # Handler de erros de validação
   services/                  # Lógica de negócio
-    ssh_service.go           # Gerenciamento de usuários SSH (Linux)
-    v2ray_service.go         # Gerenciamento de usuários V2Ray/Xray
-    monitor_service.go       # Monitoramento em tempo real
+    ssh_service.go           # Gestão de usuários unificados (SSH, V2Ray e Híbridos)
+    monitor_service.go       # Monitoramento em tempo real (RAM, CPU, Onlines)
     interfaces.go            # Interfaces dos serviços
   middleware/
     auth.go                  # Autenticação Bearer token
     ratelimit.go             # Rate limiting por IP
   models/                    # Structs e validação
-    ssh_user.go              # Modelos SSH
-    v2ray_user.go            # Modelos V2Ray
+    user.go                  # Modelos unificados (/user)
+    ssh_user.go              # Modelos e aliases SSH
+    v2ray_user.go            # Modelos V2Ray legados
     monitor.go               # Modelos de monitoramento
     response.go              # Respostas padronizadas
-    config.go                # Configuração V2Ray
-  routes/routes.go           # Definição de rotas
-  cron/                      # Cronjobs automáticos
-    cronjob_service.go       # Serviço de agendamento
-    cronjob_models.go        # Modelos de cronjob
-  utils/ssh_utils.go         # Utilitários SSH (comandos Linux)
+  routes/routes.go           # Definição e montagem de rotas (/user, /ssh_user, etc.)
+  cron/                      # Cronjobs em background
+    cronjob_service.go       # Agendamento e limpeza de expirados via /etc/shadow
+    cronjob_models.go        # Modelos de tarefas cronjob
+  utils/
+    unix_store.go            # Persistência direta em /etc/passwd e /etc/shadow
+    ssh_utils.go             # Utilitários de processos e sistema
 ```
 
 ## Cronjobs Automáticos
 
 | Job | Intervalo | Descrição |
 |-----|-----------|-----------|
-| Remoção de testes SSH | 5 min | Remove usuários teste expirados |
-| Remoção de V2Ray expirados | 1 hora | Remove usuários V2Ray com data expirada |
+| Remoção de testes | 5 min | Remove usuários temporários com tempo expirado |
+| Remoção de expirados | 5 min | Remove clientes expirados do JSON V2Ray ativo e contas Unix expiradas no `/etc/shadow` |
 
 ---
 

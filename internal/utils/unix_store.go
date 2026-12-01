@@ -163,6 +163,22 @@ func (s *UnixStore) rebuildMaps() {
 	}
 }
 
+// GetPasswdEntry obtém a entrada de passwd de um usuário pelo nome.
+func (s *UnixStore) GetPasswdEntry(username string) (PasswdEntry, bool) {
+	if idx, exists := s.passwdMap[username]; exists && idx < len(s.Passwd) {
+		return s.Passwd[idx], true
+	}
+	return PasswdEntry{}, false
+}
+
+// GetShadowEntry obtém a entrada de shadow de um usuário pelo nome.
+func (s *UnixStore) GetShadowEntry(username string) (ShadowEntry, bool) {
+	if idx, exists := s.shadowMap[username]; exists && idx < len(s.Shadow) {
+		return s.Shadow[idx], true
+	}
+	return ShadowEntry{}, false
+}
+
 // Save salva atomicamente os 4 arquivos em disco usando rename.
 func (s *UnixStore) Save() error {
 	pid := os.Getpid()
@@ -287,8 +303,75 @@ func FormatLimitGECOS(limit int) string {
 	return fmt.Sprintf("limit=%d", limit)
 }
 
+// FormatUserGECOS formata o campo GECOS do /etc/passwd com suporte a UUID e limite de conexões.
+// Exemplos:
+//   - uuid != "" e limit > 0: "550e8400-e29b-41d4-a716-446655440000,limit=2"
+//   - uuid != "" e limit <= 0: "550e8400-e29b-41d4-a716-446655440000"
+//   - uuid == "" e limit > 0: "limit=2"
+//   - uuid == "" e limit <= 0: "limit=0"
+func FormatUserGECOS(uuid string, limit int) string {
+	uuid = strings.TrimSpace(uuid)
+	if uuid != "" {
+		if limit > 0 {
+			return fmt.Sprintf("%s,limit=%d", uuid, limit)
+		}
+		return uuid
+	}
+	return FormatLimitGECOS(limit)
+}
+
+// IsUUIDString verifica se a string é um UUID válido no formato 8-4-4-4-12
+func IsUUIDString(s string) bool {
+	s = strings.TrimSpace(s)
+	if len(s) != 36 {
+		return false
+	}
+	for i := 0; i < 36; i++ {
+		c := s[i]
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if c != '-' {
+				return false
+			}
+		} else {
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// ParseUUIDGECOS extrai o UUID a partir do campo GECOS.
+// Suporta formatos como "550e8400-e29b-41d4-a716-446655440000",
+// ou "550e8400-e29b-41d4-a716-446655440000,limit=2", etc.
+func ParseUUIDGECOS(gecos string) string {
+	gecos = strings.TrimSpace(gecos)
+	if gecos == "" {
+		return ""
+	}
+	fields := strings.Split(gecos, ",")
+	for _, f := range fields {
+		f = strings.TrimSpace(f)
+		if IsUUIDString(f) {
+			return f
+		}
+		if strings.HasPrefix(strings.ToLower(f), "uuid=") {
+			val := strings.TrimSpace(f[5:])
+			if IsUUIDString(val) {
+				return val
+			}
+		}
+	}
+	return ""
+}
+
+// ParseUserGECOS extrai o UUID e o limite de conexões a partir do campo GECOS.
+func ParseUserGECOS(gecos string) (string, int) {
+	return ParseUUIDGECOS(gecos), ParseLimitGECOS(gecos)
+}
+
 // ParseLimitGECOS extrai o limite de conexões a partir do campo GECOS.
-// Suporta formatos como "limit=2", "2", ou campos delimitados por vírgula como "Nome,limit=2".
+// Suporta formatos como "limit=2", "2", ou campos delimitados por vírgula como "Nome,limit=2", ou "UUID,limit=2".
 // Retorna 0 (ilimitado) caso o campo esteja vazio ou não contenha um limite válido.
 func ParseLimitGECOS(gecos string) int {
 	gecos = strings.TrimSpace(gecos)
@@ -324,13 +407,22 @@ func ParseLimitGECOS(gecos string) int {
 	return 0
 }
 
-// UpsertUser insere ou atualiza um usuário SSH nas tabelas do Unix.
-func (s *UnixStore) UpsertUser(username, passwordHash string, uid, gid int, expireDays string, shell string, limit int) (isNew bool) {
+// UpsertUser insere ou atualiza um usuário nas tabelas do Unix.
+// Suporta contas SSH-only, V2Ray-only (/usr/sbin/nologin) e híbridas (SSH + V2Ray).
+// O parâmetro opcional uuid permite associar um UUID ao GECOS.
+func (s *UnixStore) UpsertUser(username, passwordHash string, uid, gid int, expireDays string, shell string, limit int, uuid ...string) (isNew bool) {
 	todayEpochDays := strconv.FormatInt(time.Now().UTC().Unix()/86400, 10)
 	if shell == "" {
 		shell = "/bin/false"
 	}
-	gecos := FormatLimitGECOS(limit)
+	if passwordHash == "" {
+		passwordHash = "!"
+	}
+	var userUUID string
+	if len(uuid) > 0 && uuid[0] != "" {
+		userUUID = uuid[0]
+	}
+	gecos := FormatUserGECOS(userUUID, limit)
 
 	// Verificar se usuário já existe
 	pIdx, pExists := s.passwdMap[username]
@@ -417,14 +509,40 @@ func (s *UnixStore) UpsertUser(username, passwordHash string, uid, gid int, expi
 	return true
 }
 
-// UpdateUserLimit atualiza o limite no campo GECOS de um usuário existente.
+// UpdateUserLimit atualiza o limite no campo GECOS de um usuário existente, preservando o UUID se existir.
 func (s *UnixStore) UpdateUserLimit(username string, limit int) bool {
 	pIdx, pExists := s.passwdMap[username]
 	if !pExists {
 		return false
 	}
-	s.Passwd[pIdx].GECOS = FormatLimitGECOS(limit)
+	existingUUID := ParseUUIDGECOS(s.Passwd[pIdx].GECOS)
+	s.Passwd[pIdx].GECOS = FormatUserGECOS(existingUUID, limit)
 	return true
+}
+
+// UpdateUserUUID atualiza o UUID no campo GECOS de um usuário existente, preservando o limite se existir.
+func (s *UnixStore) UpdateUserUUID(username string, userUUID string) bool {
+	pIdx, pExists := s.passwdMap[username]
+	if !pExists {
+		return false
+	}
+	existingLimit := ParseLimitGECOS(s.Passwd[pIdx].GECOS)
+	s.Passwd[pIdx].GECOS = FormatUserGECOS(userUUID, existingLimit)
+	return true
+}
+
+// FindUserByUUID procura um usuário pelo seu UUID configurado no campo GECOS.
+func (s *UnixStore) FindUserByUUID(uuid string) (string, bool) {
+	uuid = strings.ToLower(strings.TrimSpace(uuid))
+	if uuid == "" {
+		return "", false
+	}
+	for _, p := range s.Passwd {
+		if strings.ToLower(ParseUUIDGECOS(p.GECOS)) == uuid {
+			return p.Username, true
+		}
+	}
+	return "", false
 }
 
 // GetUserLimit obtém o limite de conexões configurado no GECOS do usuário.
@@ -435,6 +553,16 @@ func (s *UnixStore) GetUserLimit(username string) (int, bool) {
 		return 0, false
 	}
 	return ParseLimitGECOS(s.Passwd[pIdx].GECOS), true
+}
+
+// GetUserUUID obtém o UUID configurado no GECOS do usuário, se houver.
+func (s *UnixStore) GetUserUUID(username string) (string, bool) {
+	pIdx, pExists := s.passwdMap[username]
+	if !pExists {
+		return "", false
+	}
+	uuid := ParseUUIDGECOS(s.Passwd[pIdx].GECOS)
+	return uuid, uuid != ""
 }
 
 // DeleteUser remove um único usuário se não for usuário do sistema.

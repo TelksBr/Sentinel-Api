@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"runtime"
+	"strings"
 	"time"
 
 	"api-v2/internal/models"
@@ -39,29 +40,35 @@ func (s *SSHService) GetStore() *utils.UnixStore {
 	return s.store
 }
 
-// CreateUsers cria múltiplos usuários SSH em uma única transação atômica
-func (s *SSHService) CreateUsers(users []models.SSHUser) models.SSHUserCreateResponse {
+// CreateUnifiedUsers cria usuários unificados (SSH-only, V2Ray-only ou híbridos) nas tabelas do Unix
+func (s *SSHService) CreateUnifiedUsers(users []models.UserCreateRequest) models.UserCreateResponse {
 	if len(users) == 0 {
-		return models.SSHUserCreateResponse{
+		return models.UserCreateResponse{
 			Error:   false,
 			Message: "Nenhum usuário para criar",
-			Details: []models.SSHUserResponse{},
+			Details: []models.UserResponse{},
 		}
 	}
 
-	log.Printf("🚀 Iniciando criação atômica em lote de %d usuários SSH...", len(users))
+	log.Printf("🚀 Iniciando criação unificada em lote de %d usuários...", len(users))
 	start := time.Now()
 
-	results := make([]models.SSHUserResponse, len(users))
+	results := make([]models.UserResponse, len(users))
 	validIndices := make([]int, 0, len(users))
-	passwordsToHash := make([]string, 0, len(users))
 
-	// 1. Pré-validação rápida de usernames
+	type passIndexMap struct {
+		userIndex int
+		hashIndex int
+	}
+	var passMaps []passIndexMap
+	var passwordsToHash []string
+
+	// 1. Pré-validação rápida de usernames e separação de senhas para hashing
 	for i, user := range users {
 		if utils.IsReservedUsername(user.Username) {
 			errMsg := fmt.Sprintf("Reserved username cannot be used: %s", user.Username)
 			utils.WriteLog(errMsg)
-			results[i] = models.SSHUserResponse{
+			results[i] = models.UserResponse{
 				Username: user.Username,
 				Success:  false,
 				Message:  errMsg,
@@ -69,29 +76,42 @@ func (s *SSHService) CreateUsers(users []models.SSHUser) models.SSHUserCreateRes
 			continue
 		}
 		validIndices = append(validIndices, i)
-		passwordsToHash = append(passwordsToHash, user.Password)
+
+		if user.Password != nil && *user.Password != "" {
+			passMaps = append(passMaps, passIndexMap{userIndex: i, hashIndex: len(passwordsToHash)})
+			passwordsToHash = append(passwordsToHash, *user.Password)
+		}
 	}
 
-	// 2. Gerar hashes SHA-512 em paralelo em todos os núcleos da CPU
-	numWorkers := runtime.NumCPU()
-	if numWorkers < 2 {
-		numWorkers = 2
-	}
-	hashes, err := utils.BatchSha512Crypt(passwordsToHash, numWorkers)
-	if err != nil {
-		log.Printf("❌ Erro ao computar hashes das senhas: %v", err)
-		return models.SSHUserCreateResponse{
-			Error:   true,
-			Message: fmt.Sprintf("Erro ao gerar hashes de senha: %v", err),
-			Details: results,
+	// 2. Gerar hashes SHA-512 em paralelo em todos os núcleos da CPU apenas para quem tem senha
+	var hashes []string
+	if len(passwordsToHash) > 0 {
+		numWorkers := runtime.NumCPU()
+		if numWorkers < 2 {
+			numWorkers = 2
 		}
+		var err error
+		hashes, err = utils.BatchSha512Crypt(passwordsToHash, numWorkers)
+		if err != nil {
+			log.Printf("❌ Erro ao computar hashes das senhas: %v", err)
+			return models.UserCreateResponse{
+				Error:   true,
+				Message: fmt.Sprintf("Erro ao gerar hashes de senha: %v", err),
+				Details: results,
+			}
+		}
+	}
+
+	userHashMap := make(map[int]string, len(passMaps))
+	for _, pm := range passMaps {
+		userHashMap[pm.userIndex] = hashes[pm.hashIndex]
 	}
 
 	// 3. Bloqueio global e atualização em memória dos arquivos do Unix
 	unlock, err := s.store.Lock()
 	if err != nil {
 		log.Printf("❌ Erro ao adquirir lock do UnixStore: %v", err)
-		return models.SSHUserCreateResponse{
+		return models.UserCreateResponse{
 			Error:   true,
 			Message: fmt.Sprintf("Erro ao adquirir lock do sistema: %v", err),
 			Details: results,
@@ -101,7 +121,7 @@ func (s *SSHService) CreateUsers(users []models.SSHUser) models.SSHUserCreateRes
 
 	if err := s.store.Load(); err != nil {
 		log.Printf("❌ Erro ao carregar tabelas do UnixStore: %v", err)
-		return models.SSHUserCreateResponse{
+		return models.UserCreateResponse{
 			Error:   true,
 			Message: fmt.Sprintf("Erro ao ler arquivos de usuários do sistema: %v", err),
 			Details: results,
@@ -109,13 +129,12 @@ func (s *SSHService) CreateUsers(users []models.SSHUser) models.SSHUserCreateRes
 	}
 
 	// 4. Inserir/Atualizar cada usuário no store
-	for idx, originalIndex := range validIndices {
+	for _, originalIndex := range validIndices {
 		user := users[originalIndex]
-		hash := hashes[idx]
 
 		if s.store.IsSystemUser(user.Username) {
 			errMsg := fmt.Sprintf("Reserved/system username cannot be used: %s", user.Username)
-			results[originalIndex] = models.SSHUserResponse{
+			results[originalIndex] = models.UserResponse{
 				Username: user.Username,
 				Success:  false,
 				Message:  errMsg,
@@ -132,10 +151,40 @@ func (s *SSHService) CreateUsers(users []models.SSHUser) models.SSHUserCreateRes
 			expireDays = utils.DaysToShadowExpireDays(user.ValidateDays)
 		}
 
-		s.store.UpsertUser(user.Username, hash, 0, 0, expireDays, "/bin/false", user.Limit)
+		limit := 0
+		if user.Limit != nil {
+			limit = *user.Limit
+		}
 
-		results[originalIndex] = models.SSHUserResponse{
+		userType := user.GetUserType()
+		var shell string
+		var hash string
+		var uuidStr string
+		if user.UUID != nil {
+			uuidStr = *user.UUID
+		}
+
+		switch userType {
+		case models.UserTypeV2Ray:
+			// V2Ray-only: conta sem SSH, shell nologin, shadow travado (!)
+			shell = "/usr/sbin/nologin"
+			hash = "!"
+		case models.UserTypeHybrid:
+			// SSH + V2Ray: shell /bin/false, hash SHA-512, UUID e limit no GECOS
+			shell = "/bin/false"
+			hash = userHashMap[originalIndex]
+		default: // UserTypeSSH
+			// SSH-only: shell /bin/false, hash SHA-512, sem UUID no GECOS
+			shell = "/bin/false"
+			hash = userHashMap[originalIndex]
+			uuidStr = ""
+		}
+
+		s.store.UpsertUser(user.Username, hash, 0, 0, expireDays, shell, limit, uuidStr)
+
+		results[originalIndex] = models.UserResponse{
 			Username: user.Username,
+			UUID:     uuidStr,
 			Success:  true,
 			Message:  "User created successfully",
 		}
@@ -144,7 +193,7 @@ func (s *SSHService) CreateUsers(users []models.SSHUser) models.SSHUserCreateRes
 	// 5. Escrita atômica em disco
 	if err := s.store.Save(); err != nil {
 		log.Printf("❌ Erro ao salvar tabelas Unix: %v", err)
-		return models.SSHUserCreateResponse{
+		return models.UserCreateResponse{
 			Error:   true,
 			Message: fmt.Sprintf("Erro ao persistir arquivos de usuários: %v", err),
 			Details: results,
@@ -152,7 +201,7 @@ func (s *SSHService) CreateUsers(users []models.SSHUser) models.SSHUserCreateRes
 	}
 
 	elapsed := time.Since(start)
-	log.Printf("✅ Criação de %d usuários SSH concluída com sucesso em %s", len(users), elapsed)
+	log.Printf("✅ Criação de %d usuários unificados concluída com sucesso em %s", len(users), elapsed)
 
 	// Verificar se houve erros
 	hasErrors := false
@@ -168,36 +217,92 @@ func (s *SSHService) CreateUsers(users []models.SSHUser) models.SSHUserCreateRes
 		message = "Some users failed to be created"
 	}
 
-	return models.SSHUserCreateResponse{
+	return models.UserCreateResponse{
 		Error:   hasErrors,
 		Message: message,
 		Details: results,
+		Users:   results,
 	}
 }
 
-// CreateTestUser cria um usuário de teste SSH e agenda sua remoção
-func (s *SSHService) CreateTestUser(request models.SSHUserTestRequest, cronService TestCronjobScheduler) models.SSHUserCreateResponse {
-	testUser := models.SSHUser{
-		Username:     request.Username,
-		Password:     request.Password,
-		Limit:        request.Limit,
-		ValidateDays: 4, // 4 dias como margem de segurança no shadow
-		IsTest:       true,
-		Time:         request.Time,
+// CreateUsers cria múltiplos usuários SSH (método de compatibilidade)
+func (s *SSHService) CreateUsers(users []models.SSHUser) models.SSHUserCreateResponse {
+	reqs := make([]models.UserCreateRequest, len(users))
+	for i, u := range users {
+		pass := u.Password
+		lim := u.Limit
+		timeVal := u.Time
+		reqs[i] = models.UserCreateRequest{
+			Username:     u.Username,
+			Password:     &pass,
+			Limit:        &lim,
+			ValidateDays: u.ValidateDays,
+			IsTest:       u.IsTest,
+			Time:         &timeVal,
+		}
+	}
+	return s.CreateUnifiedUsers(reqs)
+}
+
+// CreateTestUnifiedUser cria um usuário de teste unificado e agenda sua remoção
+func (s *SSHService) CreateTestUnifiedUser(request models.UserTestRequest, cronService TestCronjobScheduler) models.UserCreateResponse {
+	// Se o username estiver vazio mas o UUID foi fornecido, auto-gerar username V2Ray
+	if strings.TrimSpace(request.Username) == "" && request.UUID != nil && *request.UUID != "" {
+		cleanUUID := strings.ReplaceAll(*request.UUID, "-", "")
+		if len(cleanUUID) > 8 {
+			cleanUUID = cleanUUID[:8]
+		}
+		request.Username = "v2ray_" + cleanUUID
 	}
 
-	resp := s.CreateUsers([]models.SSHUser{testUser})
+	limitVal := 0
+	if request.Limit != nil {
+		limitVal = *request.Limit
+	}
+	timeVal := request.Time
 
-	// Se criou com sucesso, agendar remoção via cronjob
+	testUser := models.UserCreateRequest{
+		Username:     request.Username,
+		Password:     request.Password,
+		UUID:         request.UUID,
+		Limit:        &limitVal,
+		ValidateDays: 4, // 4 dias como controle e margem de segurança no /etc/shadow
+		IsTest:       true,
+		Time:         &timeVal,
+	}
+
+	resp := s.CreateUnifiedUsers([]models.UserCreateRequest{testUser})
+
+	// Se criou com sucesso, agendar remoção via cronjob no horário preciso em UTC
 	if !resp.Error && len(resp.Details) > 0 && resp.Details[0].Success {
-		if err := cronService.AddTestCronjob(request.Username, "ssh", request.Time); err != nil {
-			log.Printf("⚠️ Erro ao agendar remoção de usuário teste %s: %v", request.Username, err)
+		cronType := "ssh"
+		if request.GetUserType() == models.UserTypeV2Ray {
+			cronType = "v2ray"
+		} else if request.GetUserType() == models.UserTypeHybrid {
+			cronType = "user"
+		}
+		if err := cronService.AddTestCronjob(request.Username, cronType, request.Time); err != nil {
+			log.Printf("⚠️ Erro ao agendar remoção de usuário teste %s (%s): %v", request.Username, cronType, err)
 		} else {
-			log.Printf("⏰ Usuário teste %s criado e agendado para remoção em %d horas", request.Username, request.Time)
+			log.Printf("⏰ Usuário teste %s (%s) criado e agendado no cronjob para remoção em %d horas (validade shadow: 4 dias)",
+				request.Username, cronType, request.Time)
 		}
 	}
 
 	return resp
+}
+
+// CreateTestUser cria um usuário de teste SSH e agenda sua remoção (compatibilidade)
+func (s *SSHService) CreateTestUser(request models.SSHUserTestRequest, cronService TestCronjobScheduler) models.SSHUserCreateResponse {
+	pass := request.Password
+	lim := request.Limit
+	return s.CreateTestUnifiedUser(models.UserTestRequest{
+		Username: request.Username,
+		Password: &pass,
+		UUID:     request.UUID,
+		Time:     request.Time,
+		Limit:    &lim,
+	}, cronService)
 }
 
 // UpdatePassword atualiza a senha de um usuário SSH
@@ -408,6 +513,127 @@ func (s *SSHService) UpdateLimit(username string, limit int) models.SSHUserRespo
 		Success:  true,
 		Message:  "Connection limit updated successfully",
 	}
+}
+
+// UpdateUUID atualiza o UUID no campo GECOS de um usuário no /etc/passwd
+func (s *SSHService) UpdateUUID(username string, userUUID string) models.SSHUserResponse {
+	if utils.IsReservedUsername(username) {
+		return models.SSHUserResponse{
+			Username: username,
+			Success:  false,
+			Message:  "Cannot modify reserved/system user",
+		}
+	}
+
+	unlock, err := s.store.Lock()
+	if err != nil {
+		return models.SSHUserResponse{
+			Username: username,
+			Success:  false,
+			Message:  fmt.Sprintf("Error locking system files: %v", err),
+		}
+	}
+	defer unlock()
+
+	if err := s.store.Load(); err != nil {
+		return models.SSHUserResponse{
+			Username: username,
+			Success:  false,
+			Message:  fmt.Sprintf("Error loading system files: %v", err),
+		}
+	}
+
+	if s.store.IsSystemUser(username) {
+		return models.SSHUserResponse{
+			Username: username,
+			Success:  false,
+			Message:  "Cannot modify reserved/system user",
+		}
+	}
+
+	if !s.store.UpdateUserUUID(username, userUUID) {
+		return models.SSHUserResponse{
+			Username: username,
+			Success:  false,
+			Message:  "User not found",
+		}
+	}
+
+	if err := s.store.Save(); err != nil {
+		return models.SSHUserResponse{
+			Username: username,
+			Success:  false,
+			Message:  fmt.Sprintf("Error saving system files: %v", err),
+		}
+	}
+
+	return models.SSHUserResponse{
+		Username: username,
+		UUID:     userUUID,
+		Success:  true,
+		Message:  "UUID updated successfully",
+	}
+}
+
+// ResolveUsername retorna o username correspondente, resolvendo caso identifier seja um UUID
+func (s *SSHService) ResolveUsername(identifier string) string {
+	unlock, err := s.store.Lock()
+	if err != nil {
+		return identifier
+	}
+	defer unlock()
+	_ = s.store.Load()
+
+	// Se o identifier já existir diretamente como username
+	if _, exists := s.store.GetUserLimit(identifier); exists {
+		return identifier
+	}
+
+	// Tentar encontrar pelo UUID
+	if username, found := s.store.FindUserByUUID(identifier); found {
+		return username
+	}
+
+	return identifier
+}
+
+// ResolveUUID retorna o UUID correspondente a um username ou valida se o identificador já é UUID
+func (s *SSHService) ResolveUUID(identifier string) string {
+	unlock, err := s.store.Lock()
+	if err != nil {
+		return ""
+	}
+	defer unlock()
+	_ = s.store.Load()
+
+	if utils.IsUUIDString(identifier) {
+		return identifier
+	}
+
+	if uuid, found := s.store.GetUserUUID(identifier); found {
+		return uuid
+	}
+
+	return ""
+}
+
+// ListUsersWithUUID retorna contas Unix associadas a UUIDs V2Ray.
+func (s *SSHService) ListUsersWithUUID() ([]models.UserResponse, error) {
+	unlock, err := s.store.Lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if err := s.store.Load(); err != nil {
+		return nil, err
+	}
+	users := make([]models.UserResponse, 0)
+	for _, entry := range s.store.Passwd {
+		if uuid, ok := s.store.GetUserUUID(entry.Username); ok {
+			users = append(users, models.UserResponse{Username: entry.Username, UUID: uuid, Success: true})
+		}
+	}
+	return users, nil
 }
 
 // DeleteUsers deleta usuários SSH em lote com encerramento imediato de túneis
@@ -741,4 +967,3 @@ func (s *SSHService) DeleteExpiredUsers() models.SSHUserCreateResponse {
 		TotalAfter:   len(s.store.Passwd),
 	}
 }
-

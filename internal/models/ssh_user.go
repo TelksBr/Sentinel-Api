@@ -36,30 +36,19 @@ type SSHUser struct {
 	Time         int    `json:"time" validate:"min=0"` // Tempo em horas para cronjob
 }
 
-// SSHUserResponse representa a resposta de operações SSH
-type SSHUserResponse struct {
-	Username string `json:"username"`
-	Success  bool   `json:"success"`
-	Message  string `json:"message"`
-}
+// SSHUserResponse representa a resposta de operações SSH (alias para UserResponse)
+type SSHUserResponse = UserResponse
 
-// SSHUserCreateResponse representa a resposta de criação de usuários SSH
-type SSHUserCreateResponse struct {
-	Error        bool              `json:"error"`
-	Message      string            `json:"message"`
-	Details      []SSHUserResponse `json:"details"`
-	TotalBefore  int               `json:"total_before,omitempty"`
-	TotalDeleted int               `json:"total_deleted,omitempty"`
-	TotalAfter   int               `json:"total_after,omitempty"`
-	NotDeleted   []SSHUserResponse `json:"not_deleted,omitempty"`
-}
+// SSHUserCreateResponse representa a resposta de criação de usuários SSH (alias para UserCreateResponse)
+type SSHUserCreateResponse = UserCreateResponse
 
 // SSHUserTestRequest representa a requisição de teste SSH
 type SSHUserTestRequest struct {
-	Username string `json:"username" validate:"required,min=3,max=32,ssh_username"`
-	Password string `json:"password" validate:"required,min=4"`
-	Time     int    `json:"time" validate:"required,min=1,max=72"`
-	Limit    int    `json:"limit" validate:"min=0"`
+	Username string  `json:"username" validate:"required,min=3,max=32,ssh_username"`
+	Password string  `json:"password" validate:"required,min=4"`
+	UUID     *string `json:"uuid,omitempty"`
+	Time     int     `json:"time" validate:"required,min=1,max=72"`
+	Limit    int     `json:"limit" validate:"min=0"`
 }
 
 // SSHUserUpdateRequest representa a requisição de atualização SSH
@@ -67,12 +56,11 @@ type SSHUserUpdateRequest struct {
 	Password     *string `json:"password,omitempty"`
 	ValidateDays *int    `json:"validate,omitempty" validate:"omitempty,min=1"`
 	Limit        *int    `json:"limit,omitempty" validate:"omitempty,min=0"`
+	UUID         *string `json:"uuid,omitempty"`
 }
 
 // SSHUserEnableRequest representa a requisição de habilitação SSH
-type SSHUserEnableRequest struct {
-	Days *int `json:"days,omitempty" validate:"omitempty,min=1"`
-}
+type SSHUserEnableRequest = UserEnableRequest
 
 // Validate valida a estrutura SSHUser
 func (u *SSHUser) Validate() error {

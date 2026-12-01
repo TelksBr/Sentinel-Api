@@ -411,4 +411,113 @@ func TestUnixStore_GECOSLimit(t *testing.T) {
 	}
 }
 
+func TestUnixStore_GECOSWithUUID(t *testing.T) {
+	uuid1 := "550e8400-e29b-41d4-a716-446655440000"
+
+	// 1. FormatUserGECOS
+	if s := FormatUserGECOS(uuid1, 2); s != uuid1+",limit=2" {
+		t.Errorf("FormatUserGECOS com limit=2 = %s, esperava %s,limit=2", s, uuid1)
+	}
+	if s := FormatUserGECOS(uuid1, 0); s != uuid1 {
+		t.Errorf("FormatUserGECOS com limit=0 = %s, esperava %s", s, uuid1)
+	}
+	if s := FormatUserGECOS("", 3); s != "limit=3" {
+		t.Errorf("FormatUserGECOS sem uuid e limit=3 = %s, esperava limit=3", s)
+	}
+	if s := FormatUserGECOS("", 0); s != "limit=0" {
+		t.Errorf("FormatUserGECOS sem uuid e limit=0 = %s, esperava limit=0", s)
+	}
+
+	// 2. ParseUUIDGECOS e ParseUserGECOS
+	parsedUUID := ParseUUIDGECOS(uuid1 + ",limit=2")
+	if parsedUUID != uuid1 {
+		t.Errorf("ParseUUIDGECOS = %s, esperava %s", parsedUUID, uuid1)
+	}
+	parsedUUID2 := ParseUUIDGECOS(uuid1)
+	if parsedUUID2 != uuid1 {
+		t.Errorf("ParseUUIDGECOS puro = %s, esperava %s", parsedUUID2, uuid1)
+	}
+	parsedUUID3 := ParseUUIDGECOS("limit=2")
+	if parsedUUID3 != "" {
+		t.Errorf("ParseUUIDGECOS sem uuid deveria ser vazio, obteve %s", parsedUUID3)
+	}
+
+	u, lim := ParseUserGECOS(uuid1 + ",limit=5")
+	if u != uuid1 || lim != 5 {
+		t.Errorf("ParseUserGECOS obteve u=%s, lim=%d, esperava %s e 5", u, lim, uuid1)
+	}
+}
+
+func TestUnixStore_V2RayOnlyAndHybrid(t *testing.T) {
+	tempDir, cleanup := createMockUnixEnv(t)
+	defer cleanup()
+
+	store := NewUnixStore(tempDir)
+	if err := store.Load(); err != nil {
+		t.Fatalf("Erro ao carregar store: %v", err)
+	}
+
+	uuidV2 := "550e8400-e29b-41d4-a716-446655440001"
+	uuidHybrid := "550e8400-e29b-41d4-a716-446655440002"
+
+	// 1. Criar usuário V2Ray-only (sem senha, shell /usr/sbin/nologin)
+	store.UpsertUser("v2_user", "", 0, 0, DaysToShadowExpireDays(30), "/usr/sbin/nologin", 0, uuidV2)
+
+	// 2. Criar usuário Híbrido (com senha hash, shell /bin/false, limit 3)
+	store.UpsertUser("hybrid_user", "$6$hash", 0, 0, DaysToShadowExpireDays(30), "/bin/false", 3, uuidHybrid)
+
+	if err := store.Save(); err != nil {
+		t.Fatalf("Erro ao salvar store: %v", err)
+	}
+
+	// Recarregar e validar persistência
+	reloaded := NewUnixStore(tempDir)
+	if err := reloaded.Load(); err != nil {
+		t.Fatalf("Erro ao recarregar store: %v", err)
+	}
+
+	// Validar V2Ray-only
+	pIdxV2, existsV2 := reloaded.passwdMap["v2_user"]
+	if !existsV2 {
+		t.Fatalf("v2_user não encontrado no passwdMap")
+	}
+	pEntryV2 := reloaded.Passwd[pIdxV2]
+	if pEntryV2.Shell != "/usr/sbin/nologin" {
+		t.Errorf("Esperava shell /usr/sbin/nologin, obteve %s", pEntryV2.Shell)
+	}
+	if pEntryV2.GECOS != uuidV2 {
+		t.Errorf("Esperava GECOS %s, obteve %s", uuidV2, pEntryV2.GECOS)
+	}
+	sIdxV2, _ := reloaded.shadowMap["v2_user"]
+	if reloaded.Shadow[sIdxV2].PasswordHash != "!" {
+		t.Errorf("Esperava hash '!' no shadow para V2Ray-only, obteve %s", reloaded.Shadow[sIdxV2].PasswordHash)
+	}
+
+	// Validar FindUserByUUID
+	foundUser, found := reloaded.FindUserByUUID(uuidV2)
+	if !found || foundUser != "v2_user" {
+		t.Errorf("FindUserByUUID(%s) = (%s, %v), esperava (v2_user, true)", uuidV2, foundUser, found)
+	}
+
+	foundUserHybrid, foundHybrid := reloaded.FindUserByUUID(uuidHybrid)
+	if !foundHybrid || foundUserHybrid != "hybrid_user" {
+		t.Errorf("FindUserByUUID(%s) = (%s, %v), esperava (hybrid_user, true)", uuidHybrid, foundUserHybrid, foundHybrid)
+	}
+
+	// Testar UpdateUserLimit preservando UUID
+	reloaded.UpdateUserLimit("hybrid_user", 10)
+	pIdxHybrid, _ := reloaded.passwdMap["hybrid_user"]
+	if reloaded.Passwd[pIdxHybrid].GECOS != uuidHybrid+",limit=10" {
+		t.Errorf("UpdateUserLimit destruiu o UUID! GECOS atual: %s", reloaded.Passwd[pIdxHybrid].GECOS)
+	}
+
+	// Testar UpdateUserUUID preservando Limit
+	newUUID := "550e8400-e29b-41d4-a716-446655440003"
+	reloaded.UpdateUserUUID("hybrid_user", newUUID)
+	if reloaded.Passwd[pIdxHybrid].GECOS != newUUID+",limit=10" {
+		t.Errorf("UpdateUserUUID destruiu o Limit! GECOS atual: %s", reloaded.Passwd[pIdxHybrid].GECOS)
+	}
+}
+
+
 

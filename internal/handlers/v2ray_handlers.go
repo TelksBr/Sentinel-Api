@@ -1,8 +1,13 @@
 package handlers
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"math"
 	"net/http"
 	"strconv"
+	"time"
 
 	"api-v2/internal/cron"
 	"api-v2/internal/models"
@@ -78,6 +83,10 @@ func (h *V2RayHandlers) DeleteUsers(c *gin.Context) {
 	}
 
 	result := h.v2rayService.DeleteUsers(request.UUIDs)
+	if h.cronService != nil {
+		_, _ = h.cronService.RemovePendingTestCronjobs(request.UUIDs)
+	}
+
 	status := http.StatusOK
 	if result.Error {
 		status = http.StatusBadRequest
@@ -88,10 +97,22 @@ func (h *V2RayHandlers) DeleteUsers(c *gin.Context) {
 
 // CreateTestUser cria um usuário de teste V2Ray
 func (h *V2RayHandlers) CreateTestUser(c *gin.Context) {
-	var users []models.V2RayUser
-	if err := c.ShouldBindJSON(&users); err != nil {
-		HandleBadRequest(c, "O campo user_data é obrigatório e deve ser um array.")
+	bodyBytes, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		HandleBadRequest(c, "Erro ao ler corpo da requisição")
 		return
+	}
+	c.Request.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
+
+	var users []models.V2RayUser
+	if err := json.Unmarshal(bodyBytes, &users); err != nil {
+		var singleUser models.V2RayUser
+		if errSingle := json.Unmarshal(bodyBytes, &singleUser); errSingle == nil && singleUser.UUID != "" {
+			users = []models.V2RayUser{singleUser}
+		} else {
+			HandleBadRequest(c, "Envie um objeto ou array de usuários válido.")
+			return
+		}
 	}
 
 	// Validar cada usuário
@@ -110,6 +131,21 @@ func (h *V2RayHandlers) CreateTestUser(c *gin.Context) {
 	}
 
 	result := h.v2rayService.CreateUsers(users)
+
+	// Agendar cronjob para cada usuário de teste criado com sucesso
+	if !result.Error && h.cronService != nil {
+		for _, user := range users {
+			hours := 2
+			if expTime, err := time.Parse(time.RFC3339, user.ExpirationDate); err == nil {
+				rem := time.Until(expTime).Hours()
+				if rem > 0 {
+					hours = int(math.Ceil(rem))
+				}
+			}
+			_ = h.cronService.AddTestCronjob(user.UUID, "v2ray", hours)
+		}
+	}
+
 	status := http.StatusOK
 	if result.Error {
 		status = http.StatusBadRequest
@@ -145,6 +181,10 @@ func (h *V2RayHandlers) UpdateValidate(c *gin.Context) {
 	}
 
 	result := h.v2rayService.UpdateValidate(uuid, request.ValidateDays)
+	if result.Success && h.cronService != nil {
+		_, _ = h.cronService.RemovePendingTestCronjobs([]string{uuid})
+	}
+
 	status := http.StatusOK
 	if !result.Success {
 		status = http.StatusBadRequest
@@ -197,6 +237,10 @@ func (h *V2RayHandlers) EnableUser(c *gin.Context) {
 	}
 
 	result := h.v2rayService.EnableUser(uuid, request.ExpirationDate)
+	if result.Success && h.cronService != nil {
+		_, _ = h.cronService.RemovePendingTestCronjobs([]string{uuid})
+	}
+
 	status := http.StatusOK
 	if !result.Success {
 		status = http.StatusBadRequest
@@ -208,6 +252,10 @@ func (h *V2RayHandlers) EnableUser(c *gin.Context) {
 // DeleteAllUsers deleta todos os usuários V2Ray
 func (h *V2RayHandlers) DeleteAllUsers(c *gin.Context) {
 	result := h.v2rayService.DeleteAllUsers()
+	if h.cronService != nil {
+		_, _ = h.cronService.RemoveAllPendingTestCronjobs()
+	}
+
 	status := http.StatusOK
 	if result.Error {
 		status = http.StatusBadRequest
@@ -215,3 +263,4 @@ func (h *V2RayHandlers) DeleteAllUsers(c *gin.Context) {
 
 	c.JSON(status, result)
 }
+

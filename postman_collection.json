@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Sentinel API",
-    "description": "Coleção completa da Sentinel API - Gerenciamento de usuários SSH, V2Ray e DT-Proto",
+    "description": "Coleção da Sentinel API: contas SSH/V2Ray unificadas, sincronização condicional com JSON Xray/V2Ray, onlines V2Ray derivados do tracker VTProxy e rotas legadas anotadas.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
     "version": "2.0.0"
   },
@@ -54,7 +54,7 @@
           "host": ["{{baseUrl}}"],
           "path": ["onlines"]
         },
-        "description": "Retorna contadores de usuários SSH, V2Ray e DT-Proto online (do cache). Rota pública (sem autenticação)."
+        "description": "Retorna contadores SSH, Xray/V2Ray e VTProxy. V2Ray é contado somente a partir de túneis xray/* ou v2ray/* no proxy-server --onlines-json; se a consulta VTProxy falhar, v2ray_users será 0 sem fallback para access logs. Cache de até 10 segundos. Rota pública."
       },
       "response": [
         {
@@ -78,7 +78,7 @@
             }
           ],
           "cookie": [],
-          "body": "{\n  \"ssh_users\": 5,\n  \"v2ray_users\": 12,\n  \"dt_proto_users\": 8,\n  \"total_users\": 25\n}"
+          "body": "{\n  \"ssh_users\": 5,\n  \"v2ray_users\": 12,\n  \"VTproxy\": 3,\n  \"total_users\": 20\n}"
         }
       ]
     },
@@ -98,7 +98,7 @@
           "host": ["{{baseUrl}}"],
           "path": ["users", "online"]
         },
-        "description": "Retorna lista detalhada de usuários SSH, V2Ray e DT-Proto online (do cache)"
+        "description": "Retorna SSH, VTProxy e sessões Xray/V2Ray identificadas pelos detalhes de túnel do proxy-server --onlines-json. Sem VTProxy, a lista e contagem V2Ray ficam vazias/zero; access logs não são consultados."
       },
       "response": [
         {
@@ -128,7 +128,7 @@
             }
           ],
           "cookie": [],
-          "body": "{\n  \"ssh_users\": [\n    { \"username\": \"usuario1\" }\n  ],\n  \"v2ray_users\": [\n    {\n      \"email\": \"v2ray_550e8400@gmail.com\",\n      \"uuid\": \"550e8400-e29b-41d4-a716-446655440000\",\n      \"last_connection\": \"2025-01-15T10:30:00Z\"\n    }\n  ],\n  \"dt_proto_users\": [\n    { \"id\": \"user123\" },\n    { \"id\": \"user456\" }\n  ],\n  \"total_ssh\": 1,\n  \"total_v2ray\": 1,\n  \"total_dt_proto\": 2,\n  \"total_users\": 4\n}"
+          "body": "{\n  \"ssh_users\": [\n    { \"username\": \"usuario1\" }\n  ],\n  \"v2ray_users\": [\n    {\n      \"email\": \"v2ray_550e8400@gmail.com\",\n      \"uuid\": \"550e8400-e29b-41d4-a716-446655440000\",\n      \"last_connection\": \"2025-01-15T10:30:00Z\"\n    }\n  ],\n  \"VTproxy\": [\n    { \"username\": \"joao\", \"connections\": 2 },\n    { \"username\": \"maria\", \"connections\": 1 }\n  ],\n  \"total_ssh\": 1,\n  \"total_v2ray\": 1,\n  \"total_vtproxy\": 2,\n  \"total_users\": 4\n}"
         }
       ]
     },
@@ -167,6 +167,236 @@
           ],
           "cookie": [],
           "body": "{\n  \"memory\": {\n    \"total\": 591784,\n    \"available\": 398452,\n    \"used\": 193332,\n    \"free\": 20452,\n    \"usage_percent\": 32.67\n  },\n  \"cpu\": {\n    \"cores\": 6,\n    \"usage_percent\": 2.15,\n    \"user\": 12450,\n    \"nice\": 0,\n    \"system\": 3410,\n    \"idle\": 592810,\n    \"iowait\": 120,\n    \"irq\": 0,\n    \"softirq\": 45,\n    \"steal\": 0\n  },\n  \"total_accounts\": 5000,\n  \"total_expired\": 12,\n  \"accounts\": {\n    \"total_ssh\": 5000,\n    \"total_v2ray\": 0,\n    \"total\": 5000,\n    \"expired_ssh\": 12,\n    \"expired_v2ray\": 0,\n    \"total_expired\": 12\n  }\n}"
+        }
+      ]
+    },
+    {
+      "name": "Usuários Unificados (/user)",
+      "item": [
+        {
+          "name": "Criar Usuários (SSH, V2Ray-Only e Híbrido)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{apiKey}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "[\n  {\n    \"username\": \"usuario_ssh\",\n    \"password\": \"senha123\",\n    \"limit\": 2,\n    \"validate\": 30\n  },\n  {\n    \"username\": \"cliente_v2ray\",\n    \"uuid\": \"550e8400-e29b-41d4-a716-446655440000\",\n    \"validate\": 30\n  },\n  {\n    \"username\": \"cliente_hibrido\",\n    \"password\": \"senha456\",\n    \"uuid\": \"6ba7b810-9dad-11d1-80b4-00c04fd430c8\",\n    \"limit\": 3,\n    \"validate\": 60\n  }\n]"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/user",
+              "host": ["{{baseUrl}}"],
+              "path": ["user"]
+            },
+            "description": "Cria um ou mais usuários em lote. Suporta SSH-only (com password), V2Ray-only (com uuid e sem password - cria nologin) ou Híbrido (com password e uuid). Tudo gravado direto em /etc/passwd e /etc/shadow."
+          }
+        },
+        {
+          "name": "Criar Usuário Teste",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{apiKey}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"teste_user\",\n  \"password\": \"senha123\",\n  \"uuid\": \"550e8400-e29b-41d4-a716-446655440001\",\n  \"time\": 2,\n  \"limit\": 1\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/user/test",
+              "host": ["{{baseUrl}}"],
+              "path": ["user", "test"]
+            },
+            "description": "Cria um usuário temporário (SSH, V2Ray-only ou híbrido) com agendamento automático de remoção (campo time em horas)."
+          }
+        },
+        {
+          "name": "Atualizar Usuário (Validade, Limite, Senha ou UUID)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{apiKey}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"validate\": 45,\n  \"limit\": 5,\n  \"password\": \"nova_senha_segura\",\n  \"uuid\": \"550e8400-e29b-41d4-a716-446655440099\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/user/usuario_ssh",
+              "host": ["{{baseUrl}}"],
+              "path": ["user", "usuario_ssh"]
+            },
+            "description": "Atualiza qualquer combinação de validade (shadow), limite (GECOS), senha (shadow) e UUID (GECOS) sem sobrescrever os outros campos."
+          }
+        },
+        {
+          "name": "Atualizar Validade por UUID",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{apiKey}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"validate\": 60\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/user/550e8400-e29b-41d4-a716-446655440000",
+              "host": ["{{baseUrl}}"],
+              "path": ["user", "550e8400-e29b-41d4-a716-446655440000"]
+            },
+            "description": "A rota PUT /user/:username aceita diretamente o UUID do usuário como parâmetro de rota, resolvendo a conta automaticamente no /etc/passwd."
+          }
+        },
+        {
+          "name": "Desabilitar Usuário (por Username ou UUID)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{apiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/user/disable/usuario_ssh",
+              "host": ["{{baseUrl}}"],
+              "path": ["user", "disable", "usuario_ssh"]
+            },
+            "description": "Descontinuado: esta rota retorna 410 Gone."
+          }
+        },
+        {
+          "name": "Habilitar Usuário (por Username ou UUID)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{apiKey}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"days\": 30\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/user/enable/usuario_ssh",
+              "host": ["{{baseUrl}}"],
+              "path": ["user", "enable", "usuario_ssh"]
+            },
+            "description": "Reabilita a conta Unix. Aceita username ou UUID; este endpoint não reabilita cliente removido do JSON V2Ray legado."
+          }
+        },
+        {
+          "name": "Deletar Usuários (Usernames e/ou UUIDs)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{apiKey}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "[\"usuario_ssh\", \"550e8400-e29b-41d4-a716-446655440000\"]"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/user/delete",
+              "host": ["{{baseUrl}}"],
+              "path": ["user", "delete"]
+            },
+            "description": "Deleta um ou mais usuários. A lista pode conter tanto nomes de usuário quanto UUIDs."
+          }
+        },
+        {
+          "name": "Deletar Usuários Expirados",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{apiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/user/delete_expired",
+              "host": ["{{baseUrl}}"],
+              "path": ["user", "delete_expired"]
+            },
+            "description": "Remove contas Unix expiradas; quando Xray/V2Ray está ativo com config.json, também remove UUIDs correspondentes do JSON."
+          }
+        },
+        {
+          "name": "Deletar TODOS os Usuários",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{apiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/user/delete_all",
+              "host": ["{{baseUrl}}"],
+              "path": ["user", "delete_all"]
+            },
+            "description": "Remove todos os usuários não pertencentes ao sistema (/etc/passwd e /etc/shadow)."
+          }
         }
       ]
     },
@@ -329,7 +559,7 @@
               "host": ["{{baseUrl}}"],
               "path": ["ssh_user", "disable", "usuario1"]
             },
-            "description": "Desabilita um usuário SSH (remove data de expiração)"
+            "description": "Descontinuado: retorna 410 Gone."
           }
         },
         {
@@ -404,7 +634,7 @@
               "host": ["{{baseUrl}}"],
               "path": ["ssh_user", "delete_all"]
             },
-            "description": "Deleta TODOS os usuários SSH do servidor (retorna estatísticas detalhadas)"
+            "description": "Remove todas as contas Unix não reservadas e sincroniza UUIDs removidos no JSON Xray/V2Ray quando ativo. Ação destrutiva."
           }
         },
         {
@@ -423,7 +653,7 @@
               "host": ["{{baseUrl}}"],
               "path": ["ssh_user", "delete_expired"]
             },
-            "description": "Deleta todos os usuários SSH expirados do servidor (retorna estatísticas e lista detalhada de usuários removidos)"
+            "description": "Remove contas Unix expiradas e sincroniza UUIDs removidos no JSON Xray/V2Ray quando ativo."
           },
           "response": [
             {
@@ -480,14 +710,14 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "[\n  {\n    \"uuid\": \"550e8400-e29b-41d4-a716-446655440000\",\n    \"expiration_date\": \"2026-12-31T23:59:59Z\"\n  },\n  {\n    \"uuid\": \"550e8400-e29b-41d4-a716-446655440001\",\n    \"expiration_date\": \"2026-06-30T23:59:59Z\"\n  }\n]"
+              "raw": "[\n  {\n    \"uuid\": \"550e8400-e29b-41d4-a716-446655440000\",\n    \"expiration_date\": \"2027-06-30T23:59:59Z\"\n  },\n  {\n    \"uuid\": \"550e8400-e29b-41d4-a716-446655440001\",\n    \"expiration_date\": \"2027-01-30T23:59:59Z\"\n  }\n]"
             },
             "url": {
               "raw": "{{baseUrl}}/v2ray_user",
               "host": ["{{baseUrl}}"],
               "path": ["v2ray_user"]
             },
-            "description": "Cria um ou mais usuários V2Ray"
+            "description": "Payload legado, criação unificada em /etc/passwd e /etc/shadow. Se Xray/V2Ray estiver ativo com config.json, sincroniza também o JSON e recarrega o serviço (restart como fallback)."
           }
         },
         {
@@ -508,14 +738,14 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "[\n  {\n    \"uuid\": \"550e8400-e29b-41d4-a716-446655440002\",\n    \"expiration_date\": \"2026-03-01T23:59:59Z\"\n  }\n]"
+              "raw": "[\n  {\n    \"uuid\": \"550e8400-e29b-41d4-a716-446655440002\",\n    \"expiration_date\": \"2027-01-01T23:59:59Z\"\n  }\n]"
             },
             "url": {
               "raw": "{{baseUrl}}/v2ray/test",
               "host": ["{{baseUrl}}"],
               "path": ["v2ray", "test"]
             },
-            "description": "Cria um usuário V2Ray de teste"
+            "description": "Alias legado do fluxo de teste unificado; cria a conta Unix e sincroniza JSON quando houver Xray/V2Ray ativo com config.json."
           }
         },
         {
@@ -543,7 +773,7 @@
               "host": ["{{baseUrl}}"],
               "path": ["v2ray_user", "550e8400-e29b-41d4-a716-446655440000"]
             },
-            "description": "Atualiza a validade (dias) de um usuário V2Ray"
+            "description": "Atualiza a validade Unix e sincroniza o JSON quando houver Xray/V2Ray ativo com config.json."
           }
         },
         {
@@ -562,7 +792,7 @@
               "host": ["{{baseUrl}}"],
               "path": ["v2ray_user", "disable", "550e8400-e29b-41d4-a716-446655440000"]
             },
-            "description": "Desabilita um usuário V2Ray (remove data de expiração)"
+            "description": "Handler V2Ray legado: altera apenas o JSON/SQLite, não /etc/passwd nem /etc/shadow. Não equivale a bloquear a conta usada por autenticação via VTProxy."
           }
         },
         {
@@ -583,14 +813,14 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"expiration_date\": \"2026-12-31T23:59:59Z\"\n}"
+              "raw": "{\n  \"expiration_date\": \"2027-06-30T23:59:59Z\"\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/v2ray_user/enable/550e8400-e29b-41d4-a716-446655440000",
               "host": ["{{baseUrl}}"],
               "path": ["v2ray_user", "enable", "550e8400-e29b-41d4-a716-446655440000"]
             },
-            "description": "Habilita um usuário V2Ray (define data de expiração)"
+            "description": "Handler V2Ray legado: altera apenas o JSON/SQLite, não /etc/passwd nem /etc/shadow."
           }
         },
         {
@@ -618,7 +848,7 @@
               "host": ["{{baseUrl}}"],
               "path": ["v2ray_user", "delete"]
             },
-            "description": "Deleta um ou mais usuários V2Ray"
+            "description": "Remove contas Unix identificadas pelos UUIDs e sincroniza a remoção no JSON se Xray/V2Ray estiver ativo com config.json. Aceita objeto uuids ou array de strings."
           }
         },
         {
@@ -637,7 +867,7 @@
               "host": ["{{baseUrl}}"],
               "path": ["v2ray_user", "delete_all"]
             },
-            "description": "Deleta TODOS os usuários V2Ray do servidor (retorna estatísticas detalhadas)"
+            "description": "Remove apenas contas Unix associadas a UUIDs; preserva contas SSH-only. Também remove seus clientes do JSON quando há serviço Xray/V2Ray ativo com config.json."
           }
         }
       ]

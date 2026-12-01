@@ -56,8 +56,19 @@ expired_user:!::
 	sshHandlers := handlers.NewSSHHandlers(sshService, cronService)
 
 	r := gin.New()
+	user := r.Group("/user")
+	{
+		user.POST("", sshHandlers.CreateUsers)
+		user.PUT("/:username", sshHandlers.UpdateUser)
+		user.POST("/delete", sshHandlers.DeleteUsers)
+		user.POST("/test", sshHandlers.CreateTestUser)
+		user.POST("/delete_expired", sshHandlers.DeleteExpiredUsers)
+		user.POST("/delete_all", sshHandlers.DeleteAllUsers)
+	}
+
 	ssh := r.Group("/ssh_user")
 	{
+		ssh.POST("", sshHandlers.CreateUsers)
 		ssh.PUT("/:username", sshHandlers.UpdateUser)
 		ssh.POST("/test", sshHandlers.CreateTestUser)
 		ssh.POST("/delete_expired", sshHandlers.DeleteExpiredUsers)
@@ -184,6 +195,168 @@ func TestSSHHandlers_CreateTestUserWithLimit(t *testing.T) {
 
 	if wBad.Code != http.StatusBadRequest {
 		t.Errorf("Esperava status 400 Bad Request para limite negativo no teste, obteve %d", wBad.Code)
+	}
+}
+
+func TestUserHandlers_UnifiedOperations(t *testing.T) {
+	router, sshService, cleanup := setupTestRouter(t)
+	defer cleanup()
+
+	uuidV2 := "550e8400-e29b-41d4-a716-446655440001"
+	uuidHybrid := "550e8400-e29b-41d4-a716-446655440002"
+
+	// 1. Criar os 3 tipos de contas em uma única requisição POST /user
+	createPayload := `[
+		{
+			"username": "clientessh",
+			"password": "senhaForte123",
+			"validate": 30,
+			"limit": 3
+		},
+		{
+			"username": "clientev2",
+			"uuid": "` + uuidV2 + `",
+			"validate": 30,
+			"limit": 1
+		},
+		{
+			"username": "clientehyb",
+			"password": "senhaForte123",
+			"uuid": "` + uuidHybrid + `",
+			"validate": 45,
+			"limit": 2
+		}
+	]`
+
+	req, _ := http.NewRequest(http.MethodPost, "/user", strings.NewReader(createPayload))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("Esperava status 200 OK na criação unificada, obteve %d: %s", w.Code, w.Body.String())
+	}
+
+	// 2. Inspecionar o UnixStore
+	store := sshService.GetStore()
+
+	// V2Ray-only: deve ter shell /usr/sbin/nologin, hash ! e UUID no GECOS
+	pIdxV2, existsV2 := store.GetPasswdEntry("clientev2")
+	if !existsV2 {
+		t.Fatalf("clientev2 não encontrado no store")
+	}
+	if pIdxV2.Shell != "/usr/sbin/nologin" {
+		t.Errorf("clientev2 deveria ter shell /usr/sbin/nologin, obteve %s", pIdxV2.Shell)
+	}
+	if utils.ParseUUIDGECOS(pIdxV2.GECOS) != uuidV2 {
+		t.Errorf("clientev2 GECOS deveria conter UUID %s, obteve %s", uuidV2, pIdxV2.GECOS)
+	}
+	sIdxV2, existsShV2 := store.GetShadowEntry("clientev2")
+	if !existsShV2 || sIdxV2.PasswordHash != "!" {
+		t.Errorf("clientev2 shadow deveria ter hash '!', obteve %v", sIdxV2.PasswordHash)
+	}
+
+	// Híbrido: deve ter shell /bin/false, UUID + limit no GECOS
+	pIdxHyb, existsHyb := store.GetPasswdEntry("clientehyb")
+	if !existsHyb {
+		t.Fatalf("clientehyb não encontrado no store")
+	}
+	if pIdxHyb.Shell != "/bin/false" {
+		t.Errorf("clientehyb deveria ter shell /bin/false, obteve %s", pIdxHyb.Shell)
+	}
+	if utils.ParseUUIDGECOS(pIdxHyb.GECOS) != uuidHybrid {
+		t.Errorf("clientehyb GECOS deveria conter UUID %s, obteve %s", uuidHybrid, pIdxHyb.GECOS)
+	}
+	if utils.ParseLimitGECOS(pIdxHyb.GECOS) != 2 {
+		t.Errorf("clientehyb GECOS deveria ter limite 2, obteve %d", utils.ParseLimitGECOS(pIdxHyb.GECOS))
+	}
+
+	// 3. Atualizar via PUT /user/:uuid usando o UUID na URL
+	updatePayload := `{"limit": 5, "validate": 60}`
+	reqUp, _ := http.NewRequest(http.MethodPut, "/user/"+uuidHybrid, strings.NewReader(updatePayload))
+	reqUp.Header.Set("Content-Type", "application/json")
+	wUp := httptest.NewRecorder()
+	router.ServeHTTP(wUp, reqUp)
+
+	if wUp.Code != http.StatusOK {
+		t.Fatalf("Esperava status 200 OK no PUT por UUID, obteve %d: %s", wUp.Code, wUp.Body.String())
+	}
+
+	// Verificar se limite foi atualizado e UUID preservado
+	pIdxHybUpdated, _ := store.GetPasswdEntry("clientehyb")
+	if utils.ParseLimitGECOS(pIdxHybUpdated.GECOS) != 5 {
+		t.Errorf("Limite deveria ter sido atualizado para 5, obteve %d", utils.ParseLimitGECOS(pIdxHybUpdated.GECOS))
+	}
+	if utils.ParseUUIDGECOS(pIdxHybUpdated.GECOS) != uuidHybrid {
+		t.Errorf("UUID deveria ter sido preservado no GECOS, obteve %s", pIdxHybUpdated.GECOS)
+	}
+
+	// 4. Deletar por UUID via POST /user/delete
+	deletePayload := `["` + uuidV2 + `"]`
+	reqDel, _ := http.NewRequest(http.MethodPost, "/user/delete", strings.NewReader(deletePayload))
+	reqDel.Header.Set("Content-Type", "application/json")
+	wDel := httptest.NewRecorder()
+	router.ServeHTTP(wDel, reqDel)
+
+	if wDel.Code != http.StatusOK {
+		t.Fatalf("Esperava status 200 OK na deleção por UUID, obteve %d: %s", wDel.Code, wDel.Body.String())
+	}
+
+	// Confirmar remoção de clientev2
+	if _, stillExists := store.GetPasswdEntry("clientev2"); stillExists {
+		t.Errorf("clientev2 ainda existe após deleção por UUID")
+	}
+}
+
+func TestUserHandlers_TestAccountRenewalAndAutoCleanup(t *testing.T) {
+	router, sshService, cleanup := setupTestRouter(t)
+	defer cleanup()
+
+	store := sshService.GetStore()
+	uuidTest := "550e8400-e29b-41d4-a716-446655440099"
+
+	// 1. Criar teste V2Ray-only enviando apenas uuid e time (sem username prévio)
+	testPayload := `{"uuid": "` + uuidTest + `", "time": 2}`
+	reqTest, _ := http.NewRequest(http.MethodPost, "/user/test", strings.NewReader(testPayload))
+	reqTest.Header.Set("Content-Type", "application/json")
+	wTest := httptest.NewRecorder()
+	router.ServeHTTP(wTest, reqTest)
+
+	if wTest.Code != http.StatusOK {
+		t.Fatalf("Esperava status 200 OK na criação de teste V2Ray, obteve %d: %s", wTest.Code, wTest.Body.String())
+	}
+
+	// 2. Verificar que conta Linux foi criada com username auto-gerado v2ray_550e8400
+	expectedUsername := "v2ray_550e8400"
+	pEntry, pExists := store.GetPasswdEntry(expectedUsername)
+	if !pExists {
+		t.Fatalf("Conta Linux auto-gerada %s não foi encontrada", expectedUsername)
+	}
+	if pEntry.Shell != "/usr/sbin/nologin" {
+		t.Errorf("Conta de teste V2Ray deveria ter shell /usr/sbin/nologin, obteve %s", pEntry.Shell)
+	}
+	if utils.ParseUUIDGECOS(pEntry.GECOS) != uuidTest {
+		t.Errorf("GECOS deveria ter UUID %s, obteve %s", uuidTest, pEntry.GECOS)
+	}
+
+	// 3. Renovar a conta de teste via PUT /user/:uuid adicionando 30 dias de validade
+	renewPayload := `{"validate": 30}`
+	reqRenew, _ := http.NewRequest(http.MethodPut, "/user/"+uuidTest, strings.NewReader(renewPayload))
+	reqRenew.Header.Set("Content-Type", "application/json")
+	wRenew := httptest.NewRecorder()
+	router.ServeHTTP(wRenew, reqRenew)
+
+	if wRenew.Code != http.StatusOK {
+		t.Fatalf("Esperava status 200 OK na renovação do teste, obteve %d: %s", wRenew.Code, wRenew.Body.String())
+	}
+
+	// Verificar se validade no shadow foi estendida para 30 dias
+	sEntry, sExists := store.GetShadowEntry(expectedUsername)
+	if !sExists {
+		t.Fatalf("Shadow não encontrado para %s", expectedUsername)
+	}
+	if sEntry.ExpireDays == "" {
+		t.Errorf("ExpireDays não deveria ser vazio após renovação")
 	}
 }
 

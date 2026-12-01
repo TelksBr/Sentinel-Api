@@ -22,7 +22,6 @@ import (
 type MonitorService struct {
 	sshUsers     int
 	v2rayUsers   int
-	dtProtoUsers int
 	vtproxyUsers int
 	mutex        sync.RWMutex
 	stopChan     chan bool
@@ -30,7 +29,6 @@ type MonitorService struct {
 	// Cache detalhado de usuários online
 	sshUsersList     []models.SSHUserOnline
 	v2rayUsersList   []models.V2RayUserOnline
-	dtProtoUsersList []models.DTProtoUserOnline
 	vtproxyUsersList []models.VTProxyUserOnline
 
 	// Cache de UUIDs V2Ray (email -> uuid) - pre-alocado
@@ -66,13 +64,11 @@ func NewMonitorService(v2rayConfigPath string) *MonitorService {
 	return &MonitorService{
 		sshUsers:               0,
 		v2rayUsers:             0,
-		dtProtoUsers:           0,
 		vtproxyUsers:           0,
 		stopChan:               make(chan bool),
 		v2rayUUIDCache:         make(map[string]string, 100),
 		sshUsersList:           make([]models.SSHUserOnline, 0, 50),
 		v2rayUsersList:         make([]models.V2RayUserOnline, 0, 100),
-		dtProtoUsersList:       make([]models.DTProtoUserOnline, 0, 100),
 		vtproxyUsersList:       make([]models.VTProxyUserOnline, 0, 50),
 		cacheDuration:          10 * time.Second,
 		v2rayLogRegex:          v2rayLogRegex,
@@ -102,33 +98,9 @@ func (m *MonitorService) SetPasswdPath(path string) {
 func (m *MonitorService) Start() {
 	log.Println("🚀 Iniciando serviço de monitoramento de usuários online...")
 
-	// Verificar e auto-configurar logs do V2Ray se o config.json existir
-	if m.ensureV2RayConfigAndLogs() {
-		log.Println("✅ Monitoramento de V2Ray/Xray ativo e logs sincronizados")
-		m.loadV2RayUUIDCache()
-	} else {
-		log.Println("ℹ️ V2Ray/Xray não detectado no servidor (monitoramento de V2Ray pausado aguardando instalação).")
-	}
-
-	// Garantir pasta/dono em todos os access.log conhecidos (incl. /var/log/v2ray)
-	// e logrotate que não recria o ficheiro como root:640.
-	utils.EnsureCommonXrayLogPaths(append(m.v2rayLogPaths, m.currentLogPath)...)
-	utils.EnsureXrayLogrotateSafe()
-
-	// Verificar e otimizar logs excessivamente grandes no arranque para evitar OOM e poupar disco
-	m.checkAndOptimizeLogFiles()
-
-	// Iniciar goroutines de monitoramento
+	// Iniciar goroutines de monitoramento para SSH e VTProxy
 	go m.monitorSSHUsers()
-	go m.monitorV2RayUsers()
-	go m.monitorDTProtoUsers()
 	go m.monitorVTProxyUsers()
-	if m.disableV2RayLogCleanup {
-		log.Println("ℹ️ Limpeza automática do access.log desativada (SENTINEL_DISABLE_V2RAY_LOG_CLEANUP); várias instâncias podem partilhar o log sem escrita concorrente.")
-	} else {
-		go m.cleanV2RayLogs()
-	}
-	go m.reloadV2RayUUIDCache()
 
 	log.Println("✅ Serviço de monitoramento iniciado")
 }
@@ -143,7 +115,6 @@ func (m *MonitorService) Stop() {
 	m.v2rayUUIDCache = nil
 	m.sshUsersList = nil
 	m.v2rayUsersList = nil
-	m.dtProtoUsersList = nil
 	m.vtproxyUsersList = nil
 	m.mutex.Unlock()
 
@@ -157,14 +128,12 @@ func (m *MonitorService) GetOnlineUsers() models.OnlineUsersResponse {
 	// Verificar se o cache ainda é válido
 	if time.Now().Before(m.cacheExpiry) {
 		defer m.mutex.RUnlock()
-		return models.NewOnlineUsersResponse(m.sshUsers, m.v2rayUsers, m.dtProtoUsers, m.vtproxyUsers)
+		return models.NewOnlineUsersResponse(m.sshUsers, m.v2rayUsers, m.vtproxyUsers)
 	}
 	m.mutex.RUnlock()
 
 	// Cache expirado, atualizar
 	m.updateSSHUsers()
-	m.updateV2RayUsers()
-	m.updateDTProtoUsers()
 	m.updateVTProxyUsers()
 
 	m.mutex.Lock()
@@ -173,7 +142,7 @@ func (m *MonitorService) GetOnlineUsers() models.OnlineUsersResponse {
 
 	m.mutex.RLock()
 	defer m.mutex.RUnlock()
-	return models.NewOnlineUsersResponse(m.sshUsers, m.v2rayUsers, m.dtProtoUsers, m.vtproxyUsers)
+	return models.NewOnlineUsersResponse(m.sshUsers, m.v2rayUsers, m.vtproxyUsers)
 }
 
 // GetDetailedOnlineUsers retorna a lista detalhada de usuários online do cache
@@ -190,23 +159,17 @@ func (m *MonitorService) GetDetailedOnlineUsers() models.DetailedUsersResponse {
 		if v2rayList == nil {
 			v2rayList = []models.V2RayUserOnline{}
 		}
-		dtProtoList := m.dtProtoUsersList
-		if dtProtoList == nil {
-			dtProtoList = []models.DTProtoUserOnline{}
-		}
 		vtproxyList := m.vtproxyUsersList
 		if vtproxyList == nil {
 			vtproxyList = []models.VTProxyUserOnline{}
 		}
 		defer m.mutex.RUnlock()
-		return models.NewDetailedUsersResponse(sshList, v2rayList, dtProtoList, vtproxyList)
+		return models.NewDetailedUsersResponse(sshList, v2rayList, vtproxyList)
 	}
 	m.mutex.RUnlock()
 
 	// Cache expirado, atualizar
 	m.updateSSHUsers()
-	m.updateV2RayUsers()
-	m.updateDTProtoUsers()
 	m.updateVTProxyUsers()
 
 	m.mutex.Lock()
@@ -225,16 +188,12 @@ func (m *MonitorService) GetDetailedOnlineUsers() models.DetailedUsersResponse {
 	if v2rayList == nil {
 		v2rayList = []models.V2RayUserOnline{}
 	}
-	dtProtoList := m.dtProtoUsersList
-	if dtProtoList == nil {
-		dtProtoList = []models.DTProtoUserOnline{}
-	}
 	vtproxyList := m.vtproxyUsersList
 	if vtproxyList == nil {
 		vtproxyList = []models.VTProxyUserOnline{}
 	}
 
-	return models.NewDetailedUsersResponse(sshList, v2rayList, dtProtoList, vtproxyList)
+	return models.NewDetailedUsersResponse(sshList, v2rayList, vtproxyList)
 }
 
 // ensureV2RayConfigAndLogs verifica se o V2Ray/Xray existe e auto-configura os logs se necessário
@@ -486,24 +445,6 @@ func (m *MonitorService) monitorV2RayUsers() {
 		select {
 		case <-ticker.C:
 			m.updateV2RayUsers()
-		case <-m.stopChan:
-			return
-		}
-	}
-}
-
-// monitorDTProtoUsers monitora usuários DT-Proto online (lê stats.json periodicamente)
-func (m *MonitorService) monitorDTProtoUsers() {
-	ticker := time.NewTicker(1 * time.Minute)
-	defer ticker.Stop()
-
-	// Atualizar imediatamente
-	m.updateDTProtoUsers()
-
-	for {
-		select {
-		case <-ticker.C:
-			m.updateDTProtoUsers()
 		case <-m.stopChan:
 			return
 		}
@@ -895,52 +836,6 @@ func (m *MonitorService) updateV2RayUsers() {
 		foundLogPath, totalLines, validTimestamps, validUsers, v2rayUsers)
 }
 
-// updateDTProtoUsers atualiza o número e lista de usuários DT-Proto online
-func (m *MonitorService) updateDTProtoUsers() {
-	// Tentar ler o arquivo de stats do DT-Proto
-	statsData, err := os.ReadFile("/var/lib/proto-server/stats.json")
-	if err != nil {
-		if !os.IsNotExist(err) {
-			log.Printf("❌ Erro ao ler /var/lib/proto-server/stats.json: %v", err)
-		}
-		m.mutex.Lock()
-		m.dtProtoUsers = 0
-		m.dtProtoUsersList = []models.DTProtoUserOnline{}
-		m.mutex.Unlock()
-		return
-	}
-
-	// Parse JSON
-	var statsMap map[string]map[string]interface{}
-	if err := json.Unmarshal(statsData, &statsMap); err != nil {
-		log.Printf("❌ Erro ao parsing JSON do DT-Proto: %v", err)
-		m.mutex.Lock()
-		m.dtProtoUsers = 0
-		m.dtProtoUsersList = []models.DTProtoUserOnline{}
-		m.mutex.Unlock()
-		return
-	}
-
-	// Extrair IDs dos usuários online
-	var dtProtoUsersList []models.DTProtoUserOnline
-	for _, userStats := range statsMap {
-		if id, ok := userStats["id"].(string); ok && id != "" {
-			dtProtoUsersList = append(dtProtoUsersList, models.DTProtoUserOnline{
-				ID: id,
-			})
-		}
-	}
-
-	dtProtoUsers := len(dtProtoUsersList)
-
-	m.mutex.Lock()
-	m.dtProtoUsers = dtProtoUsers
-	m.dtProtoUsersList = dtProtoUsersList
-	m.mutex.Unlock()
-
-	log.Printf("🔗 Usuários DT-Proto online: %d", dtProtoUsers)
-}
-
 // updateVTProxyUsers atualiza o número e lista de usuários VTproxy online via /usr/local/bin/proxy-server --onlines-json
 func (m *MonitorService) updateVTProxyUsers() {
 	res, err := utils.GetProxyOnlineUsers()
@@ -948,33 +843,72 @@ func (m *MonitorService) updateVTProxyUsers() {
 		m.mutex.Lock()
 		m.vtproxyUsers = 0
 		m.vtproxyUsersList = []models.VTProxyUserOnline{}
+		m.v2rayUsers = 0
+		m.v2rayUsersList = []models.V2RayUserOnline{}
 		m.mutex.Unlock()
 		return
 	}
 
-	vtproxyUsersList := make([]models.VTProxyUserOnline, 0, len(res.Users))
-	for username, count := range res.Users {
-		vtproxyUsersList = append(vtproxyUsersList, models.VTProxyUserOnline{
-			Username:    username,
-			Connections: count,
-		})
+	vtproxyConnectionCounts := make(map[string]int, len(res.Users))
+	v2rayOnline := make(map[string]models.V2RayUserOnline)
+	if len(res.Details) == 0 {
+		// Payloads antigos não identificam o protocolo no detalhe: contam como VTProxy,
+		// sem inferir V2Ray a partir de logs ou do total agregado.
+		for username, count := range res.Users {
+			vtproxyConnectionCounts[username] = count
+		}
+	} else {
+		for username, detail := range res.Details {
+			for _, tunnel := range detail.Tunnels {
+				service := strings.ToLower(strings.TrimSpace(tunnel.Service))
+				if strings.HasPrefix(service, "xray/") || strings.HasPrefix(service, "v2ray/") {
+					key := strings.ToLower(strings.TrimSpace(tunnel.UUID))
+					if key == "" {
+						key = strings.ToLower(username)
+					}
+					item := v2rayOnline[key]
+					if tunnel.UUID != "" {
+						item.UUID = tunnel.UUID
+						item.Email = (models.V2RayUser{UUID: tunnel.UUID}).GenerateEmail()
+					} else {
+						item.Email = username
+					}
+					if tunnel.ConnectedAt.After(item.LastConnection) {
+						item.LastConnection = tunnel.ConnectedAt
+					}
+					v2rayOnline[key] = item
+					continue
+				}
+				vtproxyConnectionCounts[username]++
+			}
+		}
+	}
+
+	vtproxyUsersList := make([]models.VTProxyUserOnline, 0, len(vtproxyConnectionCounts))
+	for username, count := range vtproxyConnectionCounts {
+		if count > 0 {
+			vtproxyUsersList = append(vtproxyUsersList, models.VTProxyUserOnline{Username: username, Connections: count})
+		}
 	}
 
 	sort.Slice(vtproxyUsersList, func(i, j int) bool {
 		return vtproxyUsersList[i].Username < vtproxyUsersList[j].Username
 	})
 
-	vtproxyUsers := len(vtproxyUsersList)
-	if res.Total > 0 && vtproxyUsers == 0 {
-		vtproxyUsers = res.Total
+	v2rayUsersList := make([]models.V2RayUserOnline, 0, len(v2rayOnline))
+	for _, user := range v2rayOnline {
+		v2rayUsersList = append(v2rayUsersList, user)
 	}
+	sort.Slice(v2rayUsersList, func(i, j int) bool { return v2rayUsersList[i].Email < v2rayUsersList[j].Email })
 
 	m.mutex.Lock()
-	m.vtproxyUsers = vtproxyUsers
+	m.vtproxyUsers = len(vtproxyUsersList)
 	m.vtproxyUsersList = vtproxyUsersList
+	m.v2rayUsers = len(v2rayUsersList)
+	m.v2rayUsersList = v2rayUsersList
 	m.mutex.Unlock()
 
-	log.Printf("🔌 Usuários VTproxy online: %d (conexões totais: %d)", len(vtproxyUsersList), res.Total)
+	log.Printf("🔌 Onlines VTProxy: %d usuários; Xray/V2Ray via VTProxy: %d usuários (total de conexões: %d)", len(vtproxyUsersList), len(v2rayUsersList), res.Total)
 }
 
 // monitorVTProxyUsers monitora usuários VTproxy online periodicamente

@@ -116,3 +116,42 @@ func TestCronjobService_ExecuteExpiredSSHUsers(t *testing.T) {
 	// Chamar executeExpiredSSHUsers diretamente para garantir que não ocorra pânico
 	cs.executeExpiredSSHUsers()
 }
+
+func TestCronjobService_RemovePendingTestCronjobs_Renewal(t *testing.T) {
+	cs, _, cleanup := setupTestCronService(t)
+	defer cleanup()
+
+	// 1. Adicionar jobs para SSH, V2Ray e Combo
+	if err := cs.AddTestCronjob("user_ssh_teste", "ssh", 2); err != nil {
+		t.Fatalf("AddTestCronjob ssh falhou: %v", err)
+	}
+	if err := cs.AddTestCronjob("550e8400-e29b-41d4-a716-446655440000", "v2ray", 2); err != nil {
+		t.Fatalf("AddTestCronjob v2ray falhou: %v", err)
+	}
+	if err := cs.AddTestCronjob("combo_user", "user", 2); err != nil {
+		t.Fatalf("AddTestCronjob user falhou: %v", err)
+	}
+
+	jobs, err := cs.loadCronjobs()
+	if err != nil || len(jobs) != 3 {
+		t.Fatalf("Esperava 3 jobs, obteve %d (err=%v)", len(jobs), err)
+	}
+
+	// 2. Simular renovação do V2Ray via UUID: deve remover o cronjob para evitar deleção
+	removed, err := cs.RemovePendingTestCronjobs([]string{"550e8400-e29b-41d4-a716-446655440000"})
+	if err != nil || removed != 1 {
+		t.Fatalf("Esperava 1 removido, obteve %d (err=%v)", removed, err)
+	}
+
+	// 3. Simular renovação do SSH e do Combo
+	removed, err = cs.RemovePendingTestCronjobs([]string{"user_ssh_teste", "combo_user"})
+	if err != nil || removed != 2 {
+		t.Fatalf("Esperava 2 removidos, obteve %d (err=%v)", removed, err)
+	}
+
+	// 4. Verificar se a lista agora está vazia
+	jobs, err = cs.loadCronjobs()
+	if err != nil || len(jobs) != 0 {
+		t.Fatalf("Esperava 0 jobs após remoções de renovação, obteve %d", len(jobs))
+	}
+}
