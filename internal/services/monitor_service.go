@@ -869,7 +869,8 @@ func (m *MonitorService) updateVTProxyUsers() {
 					item := v2rayOnline[key]
 					if tunnel.UUID != "" {
 						item.UUID = tunnel.UUID
-						item.Email = (models.V2RayUser{UUID: tunnel.UUID}).GenerateEmail()
+						legacyUser := models.V2RayUser{UUID: tunnel.UUID}
+						item.Email = legacyUser.GenerateEmail()
 					} else {
 						item.Email = username
 					}
