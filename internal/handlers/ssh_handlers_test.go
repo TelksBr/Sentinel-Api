@@ -27,6 +27,15 @@ func setupTestRouter(t *testing.T) (*gin.Engine, *services.SSHService, func()) {
 		t.Fatalf("Erro ao criar temp dir: %v", err)
 	}
 
+	cronFile := filepath.Join(tempDir, "cronjobs.json")
+	if err := os.WriteFile(cronFile, []byte("[]"), 0644); err != nil {
+		t.Fatalf("Erro ao criar arquivo temporário de cron: %v", err)
+	}
+	previousCronFile, hadPreviousCronFile := os.LookupEnv("SENTINEL_CRONJOBS_FILE")
+	if err := os.Setenv("SENTINEL_CRONJOBS_FILE", cronFile); err != nil {
+		t.Fatalf("Erro ao configurar arquivo temporário de cron: %v", err)
+	}
+
 	initialPasswd := `root:x:0:0:root:/root:/bin/bash
 sshd:x:105:65534::/run/sshd:/usr/sbin/nologin
 expired_user:x:1001:1001::/nonexistent:/bin/false
@@ -79,6 +88,11 @@ expired_user:!::
 
 	cleanup := func() {
 		utils.ProcessKillDisabled = false
+		if hadPreviousCronFile {
+			_ = os.Setenv("SENTINEL_CRONJOBS_FILE", previousCronFile)
+		} else {
+			_ = os.Unsetenv("SENTINEL_CRONJOBS_FILE")
+		}
 		_ = os.RemoveAll(tempDir)
 	}
 
@@ -359,5 +373,3 @@ func TestUserHandlers_TestAccountRenewalAndAutoCleanup(t *testing.T) {
 		t.Errorf("ExpireDays não deveria ser vazio após renovação")
 	}
 }
-
-
