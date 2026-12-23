@@ -415,11 +415,11 @@ func TestUnixStore_GECOSWithUUID(t *testing.T) {
 	uuid1 := "550e8400-e29b-41d4-a716-446655440000"
 
 	// 1. FormatUserGECOS
-	if s := FormatUserGECOS(uuid1, 2); s != uuid1+",limit=2" {
-		t.Errorf("FormatUserGECOS com limit=2 = %s, esperava %s,limit=2", s, uuid1)
+	if s := FormatUserGECOS(uuid1, 2); s != "uuid="+uuid1+",limit=2" {
+		t.Errorf("FormatUserGECOS com limit=2 = %s, esperava uuid=%s,limit=2", s, uuid1)
 	}
-	if s := FormatUserGECOS(uuid1, 0); s != uuid1 {
-		t.Errorf("FormatUserGECOS com limit=0 = %s, esperava %s", s, uuid1)
+	if s := FormatUserGECOS(uuid1, 0); s != "uuid="+uuid1 {
+		t.Errorf("FormatUserGECOS com limit=0 = %s, esperava uuid=%s", s, uuid1)
 	}
 	if s := FormatUserGECOS("", 3); s != "limit=3" {
 		t.Errorf("FormatUserGECOS sem uuid e limit=3 = %s, esperava limit=3", s)
@@ -485,8 +485,8 @@ func TestUnixStore_V2RayOnlyAndHybrid(t *testing.T) {
 	if pEntryV2.Shell != "/usr/sbin/nologin" {
 		t.Errorf("Esperava shell /usr/sbin/nologin, obteve %s", pEntryV2.Shell)
 	}
-	if pEntryV2.GECOS != uuidV2 {
-		t.Errorf("Esperava GECOS %s, obteve %s", uuidV2, pEntryV2.GECOS)
+	if pEntryV2.GECOS != "uuid="+uuidV2 {
+		t.Errorf("Esperava GECOS uuid=%s, obteve %s", uuidV2, pEntryV2.GECOS)
 	}
 	sIdxV2, _ := reloaded.shadowMap["v2_user"]
 	if reloaded.Shadow[sIdxV2].PasswordHash != "!" {
@@ -507,14 +507,14 @@ func TestUnixStore_V2RayOnlyAndHybrid(t *testing.T) {
 	// Testar UpdateUserLimit preservando UUID
 	reloaded.UpdateUserLimit("hybrid_user", 10)
 	pIdxHybrid, _ := reloaded.passwdMap["hybrid_user"]
-	if reloaded.Passwd[pIdxHybrid].GECOS != uuidHybrid+",limit=10" {
+	if reloaded.Passwd[pIdxHybrid].GECOS != "uuid="+uuidHybrid+",limit=10" {
 		t.Errorf("UpdateUserLimit destruiu o UUID! GECOS atual: %s", reloaded.Passwd[pIdxHybrid].GECOS)
 	}
 
 	// Testar UpdateUserUUID preservando Limit
 	newUUID := "550e8400-e29b-41d4-a716-446655440003"
 	reloaded.UpdateUserUUID("hybrid_user", newUUID)
-	if reloaded.Passwd[pIdxHybrid].GECOS != newUUID+",limit=10" {
+	if reloaded.Passwd[pIdxHybrid].GECOS != "uuid="+newUUID+",limit=10" {
 		t.Errorf("UpdateUserUUID destruiu o Limit! GECOS atual: %s", reloaded.Passwd[pIdxHybrid].GECOS)
 	}
 }

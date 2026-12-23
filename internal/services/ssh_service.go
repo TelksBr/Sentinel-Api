@@ -166,9 +166,14 @@ func (s *SSHService) CreateUnifiedUsers(users []models.UserCreateRequest) models
 
 		switch userType {
 		case models.UserTypeV2Ray:
-			// V2Ray-only: conta sem SSH, shell nologin, shadow travado (!)
+			// V2Ray-only: shell nologin e hash SHA-512 aleatório (não-travado).
+			// Evita "!"/"*" no /etc/shadow, que o VTProxy rejeita como "account expired or locked".
 			shell = "/usr/sbin/nologin"
-			hash = "!"
+			placeholderHash, err := utils.Sha512Crypt(fmt.Sprintf("v2ray-%s-%d", uuidStr, time.Now().UnixNano()), "", 5000)
+			if err != nil || placeholderHash == "" {
+				placeholderHash = "$6$v2rayonly$00000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+			}
+			hash = placeholderHash
 		case models.UserTypeHybrid:
 			// SSH + V2Ray: shell /bin/false, hash SHA-512, UUID e limit no GECOS
 			shell = "/bin/false"

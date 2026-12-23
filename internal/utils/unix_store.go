@@ -304,18 +304,19 @@ func FormatLimitGECOS(limit int) string {
 }
 
 // FormatUserGECOS formata o campo GECOS do /etc/passwd com suporte a UUID e limite de conexões.
+// Usa o prefixo "uuid=" exigido pelo VTProxy para indexação de contas Xray/V2Ray.
 // Exemplos:
-//   - uuid != "" e limit > 0: "550e8400-e29b-41d4-a716-446655440000,limit=2"
-//   - uuid != "" e limit <= 0: "550e8400-e29b-41d4-a716-446655440000"
+//   - uuid != "" e limit > 0: "uuid=550e8400-e29b-41d4-a716-446655440000,limit=2"
+//   - uuid != "" e limit <= 0: "uuid=550e8400-e29b-41d4-a716-446655440000"
 //   - uuid == "" e limit > 0: "limit=2"
 //   - uuid == "" e limit <= 0: "limit=0"
 func FormatUserGECOS(uuid string, limit int) string {
 	uuid = strings.TrimSpace(uuid)
 	if uuid != "" {
 		if limit > 0 {
-			return fmt.Sprintf("%s,limit=%d", uuid, limit)
+			return fmt.Sprintf("uuid=%s,limit=%d", uuid, limit)
 		}
-		return uuid
+		return fmt.Sprintf("uuid=%s", uuid)
 	}
 	return FormatLimitGECOS(limit)
 }

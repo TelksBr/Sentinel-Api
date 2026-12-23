@@ -266,8 +266,8 @@ func TestUserHandlers_UnifiedOperations(t *testing.T) {
 		t.Errorf("clientev2 GECOS deveria conter UUID %s, obteve %s", uuidV2, pIdxV2.GECOS)
 	}
 	sIdxV2, existsShV2 := store.GetShadowEntry("clientev2")
-	if !existsShV2 || sIdxV2.PasswordHash != "!" {
-		t.Errorf("clientev2 shadow deveria ter hash '!', obteve %v", sIdxV2.PasswordHash)
+	if !existsShV2 || !strings.HasPrefix(sIdxV2.PasswordHash, "$6$") {
+		t.Errorf("clientev2 shadow deveria ter hash SHA-512 não-travado ($6$...) para compatibilidade com VTProxy, obteve %v", sIdxV2.PasswordHash)
 	}
 
 	// Híbrido: deve ter shell /bin/false, UUID + limit no GECOS
