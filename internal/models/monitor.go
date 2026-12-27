@@ -1,6 +1,9 @@
 package models
 
-import "time"
+import (
+	"api-v2/internal/utils"
+	"time"
+)
 
 // OnlineUsersResponse representa a resposta de usuários online
 type OnlineUsersResponse struct {
@@ -40,13 +43,15 @@ type VTProxyUserOnline struct {
 
 // DetailedUsersResponse representa a resposta detalhada de usuários online
 type DetailedUsersResponse struct {
-	SSHUsers     []SSHUserOnline     `json:"ssh_users"`
-	V2RayUsers   []V2RayUserOnline   `json:"v2ray_users"`
-	VTproxy      []VTProxyUserOnline `json:"VTproxy"`
-	TotalSSH     int                 `json:"total_ssh"`
-	TotalV2Ray   int                 `json:"total_v2ray"`
-	TotalVTProxy int                 `json:"total_vtproxy"`
-	TotalUsers   int                 `json:"total_users"`
+	ProxyVersion string                      `json:"proxy_version,omitempty"`
+	Traffic      *utils.ProxyTrafficSnapshot `json:"traffic,omitempty"`
+	SSHUsers     []SSHUserOnline             `json:"ssh_users"`
+	V2RayUsers   []V2RayUserOnline           `json:"v2ray_users"`
+	VTproxy      []VTProxyUserOnline         `json:"VTproxy"`
+	TotalSSH     int                         `json:"total_ssh"`
+	TotalV2Ray   int                         `json:"total_v2ray"`
+	TotalVTProxy int                         `json:"total_vtproxy"`
+	TotalUsers   int                         `json:"total_users"`
 }
 
 // NewDetailedUsersResponse cria uma nova resposta detalhada de usuários online

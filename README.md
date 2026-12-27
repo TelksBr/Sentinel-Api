@@ -237,6 +237,30 @@ A API unifica a gestão de contas SSH, V2Ray-only e Híbridas (SSH + V2Ray), per
 
 ---
 
+#### Consumo por usuário (Sentinel 2.0.27 + VTProxy 2.3.88)
+
+A resposta autenticada de `GET /users/online` passa a incluir `proxy_version` e `traffic`, além dos campos de online existentes. `traffic.users` inclui também contas offline e ilimitadas. Os contadores são strings decimais para preservar a precisão em PHP/JavaScript.
+
+```json
+{
+  "proxy_version": "2.3.88",
+  "traffic": {
+    "schema_version": 1,
+    "available": true,
+    "sampled_at": "2026-12-27T12:00:00Z",
+    "users": {
+      "cliente1": {"used_bytes": "5368709120", "limit_bytes": "0"}
+    }
+  }
+}
+```
+
+`used_bytes` é o consumo acumulado de upload + download no ledger do proxy; `limit_bytes=0` indica conta ilimitada. A Sentinel repassa o snapshot do daemon, sem somar sessões e sem reconstruir dados por logs. A consulta mantém o cache de até 10 s, e `sampled_at` informa quando o proxy produziu os números.
+
+Daemon anterior à versão 2.3.88, falha de consulta ou fallback sem telemetria: o campo `traffic` fica ausente. `available=false` indica falha do ledger. Nenhum desses casos equivale a consumo zero. O painel deve habilitar as funções somente com Sentinel >= 2.0.27, proxy >= 2.3.88 e schema 1 confirmado; para configurar cota, exigir também disponibilidade.
+
+A coleta de contas ilimitadas começa com esta versão do proxy; histórico não registrado antes dela não é recuperável. O core nativo amostra contadores em 250 ms e pode registrar ultrapassagem do teto entre amostras. Persistência em lotes de 1 s e no encerramento normal; uma queda abrupta pode perder o último lote. Cada VPS tem consumo e cota próprios. Renovar não reinicia contadores.
+
 #### Cota de tráfego no VTProxy
 
 O campo opcional `traffic_limit_bytes` integra a Sentinel ao controle de tráfego do proxy. Ele é aceito em `POST /user`, `POST /user/test`, `PUT /user/:username` e seus aliases SSH/V2Ray, inclusive na criação legada `POST /v2ray_user`. Contas SSH, V2Ray-only e híbridas usam o mesmo formato no GECOS do `/etc/passwd`:

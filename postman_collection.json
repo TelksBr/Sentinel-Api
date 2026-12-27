@@ -98,7 +98,7 @@
           "host": ["{{baseUrl}}"],
           "path": ["users", "online"]
         },
-        "description": "Retorna SSH, VTProxy e sessões Xray/V2Ray identificadas pelos detalhes de túnel do proxy-server --onlines-json. Sem VTProxy, a lista e contagem V2Ray ficam vazias/zero; access logs não são consultados."
+        "description": "Retorna SSH, VTProxy e sessões Xray/V2Ray identificadas pelos detalhes de túnel do proxy-server --onlines-json. Sem VTProxy, a lista e contagem V2Ray ficam vazias/zero; access logs não são consultados. A partir de Sentinel 2.0.27 com VTProxy 2.3.88, inclui proxy_version e traffic (schema_version=1). traffic.users contém consumo acumulado de contas online/offline, limitadas/ilimitadas; used_bytes e limit_bytes são strings decimais. Campo ausente ou available=false significa indisponível, nunca zero. Verifique sampled_at. Cada VPS possui seu próprio ledger; renovar não zera consumo."
       },
       "response": [
         {
@@ -128,7 +128,7 @@
             }
           ],
           "cookie": [],
-          "body": "{\n  \"ssh_users\": [\n    { \"username\": \"usuario1\" }\n  ],\n  \"v2ray_users\": [\n    {\n      \"email\": \"v2ray_550e8400@gmail.com\",\n      \"uuid\": \"550e8400-e29b-41d4-a716-446655440000\",\n      \"last_connection\": \"2025-01-15T10:30:00Z\"\n    }\n  ],\n  \"VTproxy\": [\n    { \"username\": \"joao\", \"connections\": 2 },\n    { \"username\": \"maria\", \"connections\": 1 }\n  ],\n  \"total_ssh\": 1,\n  \"total_v2ray\": 1,\n  \"total_vtproxy\": 2,\n  \"total_users\": 4\n}"
+          "body": "{\n  \"ssh_users\": [\n    {\n      \"username\": \"usuario1\"\n    }\n  ],\n  \"v2ray_users\": [\n    {\n      \"email\": \"v2ray_550e8400@gmail.com\",\n      \"uuid\": \"550e8400-e29b-41d4-a716-446655440000\",\n      \"last_connection\": \"2025-01-15T10:30:00Z\"\n    }\n  ],\n  \"VTproxy\": [\n    {\n      \"username\": \"joao\",\n      \"connections\": 2\n    },\n    {\n      \"username\": \"maria\",\n      \"connections\": 1\n    }\n  ],\n  \"total_ssh\": 1,\n  \"total_v2ray\": 1,\n  \"total_vtproxy\": 2,\n  \"total_users\": 4,\n  \"proxy_version\": \"2.3.88\",\n  \"traffic\": {\n    \"schema_version\": 1,\n    \"available\": true,\n    \"sampled_at\": \"2026-12-27T12:00:00Z\",\n    \"users\": {\n      \"cliente1\": {\n        \"used_bytes\": \"5368709120\",\n        \"limit_bytes\": \"0\"\n      },\n      \"offline_limitado\": {\n        \"used_bytes\": \"104857600\",\n        \"limit_bytes\": \"1073741824\"\n      }\n    }\n  }\n}"
         }
       ]
     },

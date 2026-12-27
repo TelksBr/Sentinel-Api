@@ -18,10 +18,12 @@ var ProxyKillDisabled = false
 
 // ProxyOnlinesResult representa a estrutura retornada por /usr/local/bin/proxy-server --onlines-json
 type ProxyOnlinesResult struct {
-	Total     int                          `json:"total"`
-	Users     map[string]int               `json:"users"`
-	Details   map[string]ProxyOnlineDetail `json:"details"`
-	UpdatedAt string                       `json:"updatedAt"`
+	ProxyVersion string                       `json:"proxy_version,omitempty"`
+	Traffic      *ProxyTrafficSnapshot        `json:"traffic,omitempty"`
+	Total        int                          `json:"total"`
+	Users        map[string]int               `json:"users"`
+	Details      map[string]ProxyOnlineDetail `json:"details"`
+	UpdatedAt    string                       `json:"updatedAt"`
 }
 
 type ProxyOnlineDetail struct {

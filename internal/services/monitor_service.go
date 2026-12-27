@@ -20,6 +20,8 @@ import (
 
 // MonitorService implementa o serviço de monitoramento de usuários online
 type MonitorService struct {
+	proxyVersion string
+	traffic      *utils.ProxyTrafficSnapshot
 	sshUsers     int
 	v2rayUsers   int
 	vtproxyUsers int
@@ -164,7 +166,7 @@ func (m *MonitorService) GetDetailedOnlineUsers() models.DetailedUsersResponse {
 			vtproxyList = []models.VTProxyUserOnline{}
 		}
 		defer m.mutex.RUnlock()
-		return models.NewDetailedUsersResponse(sshList, v2rayList, vtproxyList)
+		return m.detailedResponse(sshList, v2rayList, vtproxyList)
 	}
 	m.mutex.RUnlock()
 
@@ -193,7 +195,7 @@ func (m *MonitorService) GetDetailedOnlineUsers() models.DetailedUsersResponse {
 		vtproxyList = []models.VTProxyUserOnline{}
 	}
 
-	return models.NewDetailedUsersResponse(sshList, v2rayList, vtproxyList)
+	return m.detailedResponse(sshList, v2rayList, vtproxyList)
 }
 
 // ensureV2RayConfigAndLogs verifica se o V2Ray/Xray existe e auto-configura os logs se necessário
@@ -841,6 +843,8 @@ func (m *MonitorService) updateVTProxyUsers() {
 	res, err := utils.GetProxyOnlineUsers()
 	if err != nil {
 		m.mutex.Lock()
+		m.proxyVersion = ""
+		m.traffic = nil
 		m.vtproxyUsers = 0
 		m.vtproxyUsersList = []models.VTProxyUserOnline{}
 		m.v2rayUsers = 0
@@ -903,6 +907,8 @@ func (m *MonitorService) updateVTProxyUsers() {
 	sort.Slice(v2rayUsersList, func(i, j int) bool { return v2rayUsersList[i].Email < v2rayUsersList[j].Email })
 
 	m.mutex.Lock()
+	m.proxyVersion = res.ProxyVersion
+	m.traffic = res.Traffic
 	m.vtproxyUsers = len(vtproxyUsersList)
 	m.vtproxyUsersList = vtproxyUsersList
 	m.v2rayUsers = len(v2rayUsersList)
@@ -1341,4 +1347,12 @@ func parseEnvBool(key string, defaultVal bool) bool {
 	default:
 		return defaultVal
 	}
+}
+
+// Called while holding the monitor read lock; snapshots are replaced, never mutated.
+func (m *MonitorService) detailedResponse(ssh []models.SSHUserOnline, v2ray []models.V2RayUserOnline, vtproxy []models.VTProxyUserOnline) models.DetailedUsersResponse {
+	response := models.NewDetailedUsersResponse(ssh, v2ray, vtproxy)
+	response.ProxyVersion = m.proxyVersion
+	response.Traffic = m.traffic
+	return response
 }
