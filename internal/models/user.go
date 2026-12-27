@@ -18,30 +18,33 @@ const (
 // UserCreateRequest representa a requisição unificada de criação de usuário.
 // Pode criar usuários SSH-only, V2Ray-only ou híbridos (SSH + V2Ray).
 type UserCreateRequest struct {
-	Username     string  `json:"username" validate:"required,min=3,max=32,ssh_username"`
-	Password     *string `json:"password,omitempty"`
-	UUID         *string `json:"uuid,omitempty"`
-	Limit        *int    `json:"limit,omitempty"`
-	ValidateDays int     `json:"validate" validate:"required,min=1"`
-	IsTest       bool    `json:"is_test,omitempty"`
-	Time         *int    `json:"time,omitempty"` // Tempo em horas para usuário de teste
+	Username          string  `json:"username" validate:"required,min=3,max=32,ssh_username"`
+	Password          *string `json:"password,omitempty"`
+	UUID              *string `json:"uuid,omitempty"`
+	Limit             *int    `json:"limit,omitempty"`
+	TrafficLimitBytes *int64  `json:"traffic_limit_bytes,omitempty" validate:"omitempty,min=0"`
+	ValidateDays      int     `json:"validate" validate:"required,min=1"`
+	IsTest            bool    `json:"is_test,omitempty"`
+	Time              *int    `json:"time,omitempty"` // Tempo em horas para usuário de teste
 }
 
 // UserUpdateRequest representa a requisição unificada de atualização (PUT /user/:username).
 type UserUpdateRequest struct {
-	Password     *string `json:"password,omitempty"`
-	ValidateDays *int    `json:"validate,omitempty"`
-	Limit        *int    `json:"limit,omitempty"`
-	UUID         *string `json:"uuid,omitempty"`
+	Password          *string `json:"password,omitempty"`
+	ValidateDays      *int    `json:"validate,omitempty"`
+	Limit             *int    `json:"limit,omitempty"`
+	TrafficLimitBytes *int64  `json:"traffic_limit_bytes,omitempty" validate:"omitempty,min=0"`
+	UUID              *string `json:"uuid,omitempty"`
 }
 
 // UserTestRequest representa a requisição de criação de usuário de teste unificado.
 type UserTestRequest struct {
-	Username string  `json:"username" validate:"omitempty,min=3,max=32,ssh_username"`
-	Password *string `json:"password,omitempty"`
-	UUID     *string `json:"uuid,omitempty"`
-	Time     int     `json:"time" validate:"required,min=1,max=72"`
-	Limit    *int    `json:"limit,omitempty"`
+	Username          string  `json:"username" validate:"omitempty,min=3,max=32,ssh_username"`
+	Password          *string `json:"password,omitempty"`
+	UUID              *string `json:"uuid,omitempty"`
+	Time              int     `json:"time" validate:"required,min=1,max=72"`
+	Limit             *int    `json:"limit,omitempty"`
+	TrafficLimitBytes *int64  `json:"traffic_limit_bytes,omitempty" validate:"omitempty,min=0"`
 }
 
 // UserEnableRequest representa a requisição de habilitação de um usuário.
@@ -136,6 +139,13 @@ func (r *UserUpdateRequest) Validate() error {
 		}
 	}
 
+	if r.TrafficLimitBytes != nil {
+		hasAny = true
+		if *r.TrafficLimitBytes < 0 {
+			return fmt.Errorf("traffic_limit_bytes deve ser maior ou igual a 0")
+		}
+	}
+
 	if r.UUID != nil {
 		hasAny = true
 		if *r.UUID != "" && !isValidUUID(*r.UUID) {
@@ -188,6 +198,9 @@ func (r *UserTestRequest) Validate() error {
 		return fmt.Errorf("o limite deve ser maior ou igual a 0")
 	}
 
+	if r.TrafficLimitBytes != nil && *r.TrafficLimitBytes < 0 {
+		return fmt.Errorf("traffic_limit_bytes deve ser maior ou igual a 0")
+	}
 	return nil
 }
 

@@ -13,11 +13,13 @@ API REST em Go para gerenciamento de usuários SSH e V2Ray/Xray em servidores Li
   - [Health Check](#health-check)
   - [Monitoramento](#monitoramento)
   - [Usuários Unificados (/user)](#usuários-unificados-user)
+  - [Cota de tráfego no VTProxy](#cota-de-tráfego-no-vtproxy)
   - [Retrocompatibilidade (/ssh_user e /v2ray_user)](#retrocompatibilidade-ssh_user-e-v2ray_user)
   - [Estrutura no Sistema (/etc/passwd e /etc/shadow)](#estrutura-no-sistema-etcpasswd-e-etcshadow)
 - [Schemas](#schemas)
 - [Códigos de Erro](#códigos-de-erro)
 - [Exemplos com cURL](#exemplos-com-curl)
+- [Coleção Postman](#coleção-postman)
 - [Build](#build)
 - [Segurança](#segurança)
 
@@ -228,10 +230,39 @@ Retorna uso de CPU e memória RAM do servidor. Lê diretamente de `/proc/meminfo
 A API unifica a gestão de contas SSH, V2Ray-only e Híbridas (SSH + V2Ray), persistindo todas as informações diretamente no `/etc/passwd` e `/etc/shadow`.
 
 - **SSH-Only**: Conta tradicional com hash SHA-512 em `/etc/shadow` e shell de túnel (`/bin/false` ou `/bin/bash`).
-- **V2Ray-Only**: Sem senha (`!` no shadow) e sem acesso interativo SSH (`/usr/sbin/nologin`). Seu UUID é armazenado no campo GECOS do `/etc/passwd`.
-- **Híbrido (SSH + V2Ray)**: Possui acesso SSH funcional com senha e UUID associado no campo GECOS (`<uuid>,limit=N`).
+- **V2Ray-Only**: Não recebe senha SSH no payload; usa hash aleatório não travado no shadow para compatibilidade com o VTProxy e shell `/usr/sbin/nologin`. Seu UUID é armazenado como `uuid=<UUID>` no GECOS do `/etc/passwd`.
+- **Híbrido (SSH + V2Ray)**: Possui acesso SSH funcional com senha e UUID associado no campo GECOS (`uuid=<UUID>,limit=N`).
 - **Validade coordenada**: a conta Linux expira pelo `/etc/shadow`; quando há Xray/V2Ray ativo e `config.json` detectado, a validade e o ciclo de vida do UUID também são sincronizados no JSON. O Xray/V2Ray recebe reload, com restart apenas como fallback. O VTProxy lê/remove a conta Unix sem reinicialização.
 - **Identificação Flexível**: Endpoints que recebem `:username` (como PUT, disable, enable, delete) aceitam transparentemente tanto o **nome do usuário** quanto o **UUID**.
+
+---
+
+#### Cota de tráfego no VTProxy
+
+O campo opcional `traffic_limit_bytes` integra a Sentinel ao controle de tráfego do proxy. Ele é aceito em `POST /user`, `POST /user/test`, `PUT /user/:username` e seus aliases SSH/V2Ray, inclusive na criação legada `POST /v2ray_user`. Contas SSH, V2Ray-only e híbridas usam o mesmo formato no GECOS do `/etc/passwd`:
+
+```text
+uuid=550e8400-e29b-41d4-a716-446655440000,limit=2,traffic_limit_bytes=1073741824
+```
+
+- A cota soma upload e download por usuário, compartilhada pelas conexões e pelos protocolos autenticados que usam o controle de cota do VTProxy; não representa velocidade em Mbps.
+- `1073741824` bytes = 1 GiB. O valor deve ser um inteiro entre 0 e 9223372036854775807; valores negativos, fracionários ou strings são rejeitados.
+- Campo omitido (ou `null`): conta nova sem cota; conta existente mantém a cota anterior, inclusive ao ser recriada por POST. `0`: remove a cota. Valor positivo: define o teto acumulado.
+- Alterar senha, validade, UUID ou limite de conexões preserva a cota. O VTProxy detecta a mudança pelo seu monitoramento do passwd, sem restart.
+- Clientes JavaScript devem enviar um inteiro exato no JSON: acima de `Number.MAX_SAFE_INTEGER` (9007199254740991), evite conversão por `Number`, que pode arredondar a cota. Strings numéricas não são aceitas pela API.
+- A Sentinel configura o teto; a contabilização persistente e o bloqueio ao atingir a cota ficam no VTProxy. O ledger padrão é `/var/lib/vtproxy/xray-traffic-usage.json`, configurável no proxy. Atualizar/renovar a conta não zera esse consumo e não inicia um novo ciclo mensal.
+- Esta integração controla o motor VTProxy que lê o passwd. Ela não adiciona fiscalização de tráfego ao Xray/V2Ray externo gerenciado por `config.json` ou SQLite.
+
+Exemplo de criação com cota de 1 GiB:
+
+```http
+POST /user
+Content-Type: application/json
+
+[{"username":"cliente1","password":"senha123456","validate":30,"limit":2,"traffic_limit_bytes":1073741824}]
+```
+
+Para alterar somente a cota, envie `{"traffic_limit_bytes":2147483648}` em `PUT /user/cliente1` (2 GiB acumulados); para removê-la, envie `{"traffic_limit_bytes":0}`. O mesmo campo funciona em testes, tanto em objeto único quanto em array.
 
 ---
 
@@ -250,6 +281,7 @@ Cria um ou mais usuários (SSH, V2Ray-only ou Híbridos) no sistema Linux.
 | `uuid` | string | Opcional* | UUID v4 | Identificador V2Ray (*obrigatório para V2Ray-only e Híbrido) |
 | `validate` | int | Sim | min 1 | Dias de validade (gravado no `/etc/shadow`) |
 | `limit` | int | Não | min 0 | Limite de conexões simultâneas (0 = ilimitado) |
+| `traffic_limit_bytes` | int64 | Não | min 0 | Cota acumulada de upload + download em bytes no VTProxy (0 = ilimitado) |
 | `is_test` | bool | Não | — | Se é usuário temporário |
 | `time` | int | Não | min 0 | Horas para remoção automática |
 
@@ -260,6 +292,7 @@ Cria um ou mais usuários (SSH, V2Ray-only ou Híbridos) no sistema Linux.
     "username": "usuario_ssh",
     "password": "senha123456",
     "limit": 2,
+    "traffic_limit_bytes": 1073741824,
     "validate": 30
   },
   {
@@ -307,6 +340,7 @@ Cria um usuário temporário (SSH, V2Ray-only ou Híbrido) com agendamento autom
 | `uuid` | string | Opcional | UUID v4 | Identificador V2Ray |
 | `time` | int | Sim | min 1, máx 72 | Horas até remoção automática |
 | `limit` | int | Não | min 0 | Limite de conexões (padrão 0 = ilimitado) |
+| `traffic_limit_bytes` | int64 | Não | min 0 | Cota acumulada de upload + download em bytes no VTProxy (0 = ilimitado) |
 
 **Request:**
 ```json
@@ -314,7 +348,8 @@ Cria um usuário temporário (SSH, V2Ray-only ou Híbrido) com agendamento autom
   "username": "teste1",
   "uuid": "550e8400-e29b-41d4-a716-446655440000",
   "time": 2,
-  "limit": 1
+  "limit": 1,
+  "traffic_limit_bytes": 104857600
 }
 ```
 
@@ -333,7 +368,7 @@ Cria um usuário temporário (SSH, V2Ray-only ou Híbrido) com agendamento autom
 
 #### `PUT /user/:username` *(ou alias `PUT /ssh_user/:username` ou `PUT /v2ray_user/:uuid`)*
 
-Atualiza senha, validade, limite de conexões simultâneas e/ou UUID de um usuário. Aceita qualquer combinação dos campos na mesma requisição.
+Atualiza senha, validade, limite de conexões simultâneas, cota de tráfego e/ou UUID de um usuário. Aceita qualquer combinação dos campos na mesma requisição.
 
 > **Dica:** O parâmetro da rota aceita tanto o **nome de usuário** quanto o **UUID**!
 
@@ -348,6 +383,7 @@ Atualiza senha, validade, limite de conexões simultâneas e/ou UUID de um usuá
 | `password` | string | Não | min 4 chars | Nova senha (atualiza hash no `/etc/shadow`) |
 | `validate` | int | Não | min 1 | Novos dias de validade (atualiza expiração no `/etc/shadow`) |
 | `limit` | int | Não | min 0 | Limite de conexões (preserva UUID no GECOS) |
+| `traffic_limit_bytes` | int64 | Não | min 0 | Cota acumulada de upload + download em bytes no VTProxy (0 = ilimitado) |
 | `uuid` | string | Não | UUID v4 | Novo UUID (preserva limite no GECOS) |
 
 **Exemplo (atualizando validade por UUID):**
@@ -497,8 +533,8 @@ Para manter compatibilidade de rotas e payloads com painéis existentes, com dif
    - Suportam as mesmas funcionalidades de `/user`.
 
 2. **Rotas `/v2ray_user/*`**:
-   - `POST /v2ray_user`: aceita o payload clássico (`[{"uuid": "...", "expiration_date": "..."}]`) e cria a conta no `/etc/passwd` e `/etc/shadow`; se um Xray/V2Ray estiver ativo com JSON configurado, também grava o cliente no JSON.
-   - `PUT /v2ray_user/:uuid`: atualiza a validade do usuário resolvendo o UUID diretamente no shadow.
+   - `POST /v2ray_user`: aceita o payload clássico (`[{"uuid": "...", "expiration_date": "...", "traffic_limit_bytes": 1073741824}]`) e cria a conta no `/etc/passwd` e `/etc/shadow`; a cota é opcional. Se um Xray/V2Ray estiver ativo com JSON configurado, também grava o cliente no JSON.
+   - `PUT /v2ray_user/:uuid`: resolve o UUID para a conta Unix e aceita os mesmos campos de `PUT /user/:username`, inclusive `traffic_limit_bytes` (ex.: `{"traffic_limit_bytes":1073741824}`).
    - `PUT /v2ray_user/disable/:uuid` e `PUT /v2ray_user/enable/:uuid`: mantêm os handlers legados que alteram o JSON/SQLite V2Ray; não alteram `/etc/passwd` nem `/etc/shadow`.
    - `POST /v2ray_user/delete`: aceita `{"uuids": [...]}` ou array de strings e remove os usuários do Linux.
    - `POST /v2ray_user/delete_all`: remove apenas contas Unix associadas a UUIDs, preservando contas SSH-only.
@@ -511,17 +547,17 @@ Toda a persistência é mantida de forma nativa no Linux:
 
 #### Formato do `/etc/passwd`
 
-O campo GECOS (5º campo) guarda o UUID e o Limite de conexões de forma interoperável:
+O campo GECOS (5º campo) guarda o UUID, o limite de conexões e a cota opcional em bytes de forma interoperável:
 
 | Tipo de Conta | Exemplo em `/etc/passwd` | Shell | Acesso SSH |
 |---------------|--------------------------|-------|------------|
-| **SSH-Only** | `user1:x:1001:1001:limit=2:/nonexistent:/bin/false` | `/bin/false` | Sim (com senha) |
-| **V2Ray-Only** | `client2:x:1002:1002:550e8400-e29b-41d4-a716-446655440000:/nonexistent:/usr/sbin/nologin` | `/usr/sbin/nologin` | Não (sem shell) |
-| **Híbrido** | `client3:x:1003:1003:550e8400-e29b-41d4-a716-446655440000,limit=3:/nonexistent:/bin/false` | `/bin/false` | Sim (SSH + V2Ray) |
+| **SSH-Only** | `user1:x:1001:1001:limit=2,traffic_limit_bytes=1073741824:/nonexistent:/bin/false` | `/bin/false` | Sim (com senha) |
+| **V2Ray-Only** | `client2:x:1002:1002:uuid=550e8400-e29b-41d4-a716-446655440000,traffic_limit_bytes=1073741824:/nonexistent:/usr/sbin/nologin` | `/usr/sbin/nologin` | Não (sem shell) |
+| **Híbrido** | `client3:x:1003:1003:uuid=550e8400-e29b-41d4-a716-446655440000,limit=3,traffic_limit_bytes=1073741824:/nonexistent:/bin/false` | `/bin/false` | Sim (SSH + V2Ray) |
 
 #### Formato do `/etc/shadow`
 
-A validade da conta é gravada no 8º campo do `/etc/shadow` (dias desde 01/01/1970). Para contas V2Ray-only, a senha é gravada como `!`, garantindo que não existe vetor de autenticação via SSH/PAM para aquela conta.
+A validade da conta é gravada no 8º campo do `/etc/shadow` (dias desde 01/01/1970). Para contas V2Ray-only, a API gera um hash SHA-512 aleatório não travado, sem fornecer senha SSH ao cliente; isso evita que o VTProxy rejeite a conta como travada. O shell é `/usr/sbin/nologin`.
 
 ---
 
@@ -705,6 +741,21 @@ curl http://localhost:8080/onlines
 ```bash
 curl http://localhost:8080/system/resources
 ```
+
+---
+
+## Coleção Postman
+
+Importe [postman_collection.json](postman_collection.json) no Postman e configure as variáveis da coleção:
+
+| Variável | Valor |
+|----------|-------|
+| `baseUrl` | URL da Sentinel API, sem barra final (ex.: `http://localhost:8080`) |
+| `apiKey` | Chave configurada no servidor; as requisições protegidas usam `Authorization: Bearer {{apiKey}}` |
+
+A coleção inclui exemplos com `traffic_limit_bytes` na criação unificada, nos testes e nos payloads legados SSH/V2Ray. O lote unificado demonstra cota positiva, zero explícito e campo omitido. Na pasta **Usuários Unificados (/user)**, há requisições para definir 2 GiB, remover a cota, definir por UUID e usar os aliases SSH/V2Ray.
+
+Execute primeiro a criação da conta correspondente e depois a atualização desejada. As requisições alteram contas reais no servidor indicado por `baseUrl`; importar a coleção apenas carrega os exemplos. As cotas somam upload e download e não reiniciam o consumo já registrado pelo VTProxy.
 
 ---
 

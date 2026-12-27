@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	DefaultBaseDir = "/etc"
+	DefaultBaseDir  = "/etc"
 	DefaultStartUID = 1000
 )
 
@@ -62,8 +62,8 @@ type GShadowEntry struct {
 
 // UnixStore gerencia as tabelas de usuários do Unix em memória com sincronização atômica.
 type UnixStore struct {
-	baseDir  string
-	mutex    sync.Mutex
+	baseDir string
+	mutex   sync.Mutex
 
 	Passwd  []PasswdEntry
 	Shadow  []ShadowEntry
@@ -424,6 +424,9 @@ func (s *UnixStore) UpsertUser(username, passwordHash string, uid, gid int, expi
 		userUUID = uuid[0]
 	}
 	gecos := FormatUserGECOS(userUUID, limit)
+	if idx, ok := s.passwdMap[username]; ok {
+		gecos = SetTrafficLimitGECOS(gecos, ParseTrafficLimitGECOS(s.Passwd[idx].GECOS))
+	}
 
 	// Verificar se usuário já existe
 	pIdx, pExists := s.passwdMap[username]
@@ -517,7 +520,7 @@ func (s *UnixStore) UpdateUserLimit(username string, limit int) bool {
 		return false
 	}
 	existingUUID := ParseUUIDGECOS(s.Passwd[pIdx].GECOS)
-	s.Passwd[pIdx].GECOS = FormatUserGECOS(existingUUID, limit)
+	s.Passwd[pIdx].GECOS = SetTrafficLimitGECOS(FormatUserGECOS(existingUUID, limit), ParseTrafficLimitGECOS(s.Passwd[pIdx].GECOS))
 	return true
 }
 
@@ -528,7 +531,7 @@ func (s *UnixStore) UpdateUserUUID(username string, userUUID string) bool {
 		return false
 	}
 	existingLimit := ParseLimitGECOS(s.Passwd[pIdx].GECOS)
-	s.Passwd[pIdx].GECOS = FormatUserGECOS(userUUID, existingLimit)
+	s.Passwd[pIdx].GECOS = SetTrafficLimitGECOS(FormatUserGECOS(userUUID, existingLimit), ParseTrafficLimitGECOS(s.Passwd[pIdx].GECOS))
 	return true
 }
 
@@ -1285,3 +1288,39 @@ func CountTotalExpiredSSHUsers(baseDir ...string) int {
 	return count
 }
 
+// ParseTrafficLimitGECOS lê a cota acumulada em bytes usada pelo VTProxy.
+func ParseTrafficLimitGECOS(gecos string) int64 {
+	for _, field := range strings.Split(gecos, ",") {
+		key, value, ok := strings.Cut(strings.TrimSpace(field), "=")
+		if ok && (key == "traffic_limit_bytes" || key == "traffic_limit") {
+			if n, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64); err == nil && n >= 0 {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+// SetTrafficLimitGECOS preserva os demais campos; zero remove a cota.
+func SetTrafficLimitGECOS(gecos string, quota int64) string {
+	fields := make([]string, 0)
+	for _, field := range strings.Split(gecos, ",") {
+		key, _, _ := strings.Cut(strings.TrimSpace(field), "=")
+		if key != "traffic_limit_bytes" && key != "traffic_limit" && field != "" {
+			fields = append(fields, field)
+		}
+	}
+	if quota > 0 {
+		fields = append(fields, fmt.Sprintf("traffic_limit_bytes=%d", quota))
+	}
+	return strings.Join(fields, ",")
+}
+
+func (s *UnixStore) UpdateUserTrafficLimit(username string, quota int64) bool {
+	idx, ok := s.passwdMap[username]
+	if !ok || quota < 0 {
+		return false
+	}
+	s.Passwd[idx].GECOS = SetTrafficLimitGECOS(s.Passwd[idx].GECOS, quota)
+	return true
+}

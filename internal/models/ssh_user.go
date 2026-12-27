@@ -28,12 +28,13 @@ func init() {
 
 // SSHUser representa um usuário SSH
 type SSHUser struct {
-	Username     string `json:"username" validate:"required,min=3,max=32,ssh_username"`
-	Password     string `json:"password" validate:"required,min=4"`
-	Limit        int    `json:"limit" validate:"min=0"`
-	ValidateDays int    `json:"validate" validate:"required,min=1"`
-	IsTest       bool   `json:"is_test"`
-	Time         int    `json:"time" validate:"min=0"` // Tempo em horas para cronjob
+	Username          string `json:"username" validate:"required,min=3,max=32,ssh_username"`
+	Password          string `json:"password" validate:"required,min=4"`
+	Limit             int    `json:"limit" validate:"min=0"`
+	TrafficLimitBytes *int64 `json:"traffic_limit_bytes,omitempty" validate:"omitempty,min=0"`
+	ValidateDays      int    `json:"validate" validate:"required,min=1"`
+	IsTest            bool   `json:"is_test"`
+	Time              int    `json:"time" validate:"min=0"` // Tempo em horas para cronjob
 }
 
 // SSHUserResponse representa a resposta de operações SSH (alias para UserResponse)
@@ -44,19 +45,21 @@ type SSHUserCreateResponse = UserCreateResponse
 
 // SSHUserTestRequest representa a requisição de teste SSH
 type SSHUserTestRequest struct {
-	Username string  `json:"username" validate:"required,min=3,max=32,ssh_username"`
-	Password string  `json:"password" validate:"required,min=4"`
-	UUID     *string `json:"uuid,omitempty"`
-	Time     int     `json:"time" validate:"required,min=1,max=72"`
-	Limit    int     `json:"limit" validate:"min=0"`
+	Username          string  `json:"username" validate:"required,min=3,max=32,ssh_username"`
+	Password          string  `json:"password" validate:"required,min=4"`
+	UUID              *string `json:"uuid,omitempty"`
+	Time              int     `json:"time" validate:"required,min=1,max=72"`
+	Limit             int     `json:"limit" validate:"min=0"`
+	TrafficLimitBytes *int64  `json:"traffic_limit_bytes,omitempty" validate:"omitempty,min=0"`
 }
 
 // SSHUserUpdateRequest representa a requisição de atualização SSH
 type SSHUserUpdateRequest struct {
-	Password     *string `json:"password,omitempty"`
-	ValidateDays *int    `json:"validate,omitempty" validate:"omitempty,min=1"`
-	Limit        *int    `json:"limit,omitempty" validate:"omitempty,min=0"`
-	UUID         *string `json:"uuid,omitempty"`
+	Password          *string `json:"password,omitempty"`
+	ValidateDays      *int    `json:"validate,omitempty" validate:"omitempty,min=1"`
+	Limit             *int    `json:"limit,omitempty" validate:"omitempty,min=0"`
+	TrafficLimitBytes *int64  `json:"traffic_limit_bytes,omitempty" validate:"omitempty,min=0"`
+	UUID              *string `json:"uuid,omitempty"`
 }
 
 // SSHUserEnableRequest representa a requisição de habilitação SSH
@@ -74,6 +77,9 @@ func (r *SSHUserTestRequest) Validate() error {
 
 // Validate valida a estrutura SSHUserUpdateRequest
 func (r *SSHUserUpdateRequest) Validate() error {
+	if r.TrafficLimitBytes != nil && *r.TrafficLimitBytes < 0 {
+		return fmt.Errorf("traffic_limit_bytes deve ser maior ou igual a 0")
+	}
 	// Validar campos se fornecidos
 	if r.Password != nil && *r.Password != "" {
 		if len(*r.Password) < 4 {

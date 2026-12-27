@@ -65,6 +65,10 @@ func (s *SSHService) CreateUnifiedUsers(users []models.UserCreateRequest) models
 
 	// 1. Pré-validação rápida de usernames e separação de senhas para hashing
 	for i, user := range users {
+		if user.TrafficLimitBytes != nil && *user.TrafficLimitBytes < 0 {
+			results[i] = models.UserResponse{Username: user.Username, Success: false, Message: "traffic_limit_bytes deve ser maior ou igual a 0"}
+			continue
+		}
 		if utils.IsReservedUsername(user.Username) {
 			errMsg := fmt.Sprintf("Reserved username cannot be used: %s", user.Username)
 			utils.WriteLog(errMsg)
@@ -186,6 +190,9 @@ func (s *SSHService) CreateUnifiedUsers(users []models.UserCreateRequest) models
 		}
 
 		s.store.UpsertUser(user.Username, hash, 0, 0, expireDays, shell, limit, uuidStr)
+		if user.TrafficLimitBytes != nil {
+			s.store.UpdateUserTrafficLimit(user.Username, *user.TrafficLimitBytes)
+		}
 
 		results[originalIndex] = models.UserResponse{
 			Username: user.Username,
@@ -238,12 +245,13 @@ func (s *SSHService) CreateUsers(users []models.SSHUser) models.SSHUserCreateRes
 		lim := u.Limit
 		timeVal := u.Time
 		reqs[i] = models.UserCreateRequest{
-			Username:     u.Username,
-			Password:     &pass,
-			Limit:        &lim,
-			ValidateDays: u.ValidateDays,
-			IsTest:       u.IsTest,
-			Time:         &timeVal,
+			Username:          u.Username,
+			Password:          &pass,
+			Limit:             &lim,
+			TrafficLimitBytes: u.TrafficLimitBytes,
+			ValidateDays:      u.ValidateDays,
+			IsTest:            u.IsTest,
+			Time:              &timeVal,
 		}
 	}
 	return s.CreateUnifiedUsers(reqs)
@@ -267,13 +275,14 @@ func (s *SSHService) CreateTestUnifiedUser(request models.UserTestRequest, cronS
 	timeVal := request.Time
 
 	testUser := models.UserCreateRequest{
-		Username:     request.Username,
-		Password:     request.Password,
-		UUID:         request.UUID,
-		Limit:        &limitVal,
-		ValidateDays: 4, // 4 dias como controle e margem de segurança no /etc/shadow
-		IsTest:       true,
-		Time:         &timeVal,
+		Username:          request.Username,
+		Password:          request.Password,
+		UUID:              request.UUID,
+		Limit:             &limitVal,
+		TrafficLimitBytes: request.TrafficLimitBytes,
+		ValidateDays:      4, // 4 dias como controle e margem de segurança no /etc/shadow
+		IsTest:            true,
+		Time:              &timeVal,
 	}
 
 	resp := s.CreateUnifiedUsers([]models.UserCreateRequest{testUser})
@@ -302,11 +311,12 @@ func (s *SSHService) CreateTestUser(request models.SSHUserTestRequest, cronServi
 	pass := request.Password
 	lim := request.Limit
 	return s.CreateTestUnifiedUser(models.UserTestRequest{
-		Username: request.Username,
-		Password: &pass,
-		UUID:     request.UUID,
-		Time:     request.Time,
-		Limit:    &lim,
+		Username:          request.Username,
+		Password:          &pass,
+		UUID:              request.UUID,
+		Time:              request.Time,
+		Limit:             &lim,
+		TrafficLimitBytes: request.TrafficLimitBytes,
 	}, cronService)
 }
 
@@ -970,5 +980,67 @@ func (s *SSHService) DeleteExpiredUsers() models.SSHUserCreateResponse {
 		TotalBefore:  totalBefore,
 		TotalDeleted: totalDeleted,
 		TotalAfter:   len(s.store.Passwd),
+	}
+}
+
+// UpdateTrafficLimit altera a cota sem reiniciar o proxy ou zerar o consumo.
+func (s *SSHService) UpdateTrafficLimit(username string, quota int64) models.SSHUserResponse {
+	if quota < 0 {
+		return models.SSHUserResponse{Username: username, Success: false, Message: "traffic_limit_bytes deve ser maior ou igual a 0"}
+	}
+	if utils.IsReservedUsername(username) {
+		return models.SSHUserResponse{
+			Username: username,
+			Success:  false,
+			Message:  "Cannot modify reserved/system user",
+		}
+	}
+
+	unlock, err := s.store.Lock()
+	if err != nil {
+		return models.SSHUserResponse{
+			Username: username,
+			Success:  false,
+			Message:  fmt.Sprintf("Error locking system files: %v", err),
+		}
+	}
+	defer unlock()
+
+	if err := s.store.Load(); err != nil {
+		return models.SSHUserResponse{
+			Username: username,
+			Success:  false,
+			Message:  fmt.Sprintf("Error loading system files: %v", err),
+		}
+	}
+
+	if s.store.IsSystemUser(username) {
+		return models.SSHUserResponse{
+			Username: username,
+			Success:  false,
+			Message:  "Cannot modify reserved/system user",
+		}
+	}
+
+	if !s.store.UpdateUserTrafficLimit(username, quota) {
+		return models.SSHUserResponse{
+			Username: username,
+			Success:  false,
+			Message:  "User not found",
+		}
+	}
+
+	if err := s.store.Save(); err != nil {
+		return models.SSHUserResponse{
+			Username: username,
+			Success:  false,
+			Message:  fmt.Sprintf("Error saving system files: %v", err),
+		}
+	}
+
+	return models.SSHUserResponse{
+		Username: username,
+		Success:  true,
+		Message:  "Traffic limit updated successfully",
 	}
 }

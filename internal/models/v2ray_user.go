@@ -12,12 +12,13 @@ var v2rayValidate = validator.New()
 
 // V2RayUser representa um usuário V2Ray
 type V2RayUser struct {
-	UUID           string  `json:"uuid" validate:"required,uuid4"`
-	ExpirationDate string  `json:"expiration_date" validate:"required"` // Data de expiração no formato ISO
-	Name           *string `json:"name,omitempty"`                      // Nome amigável do cliente (opcional)
-	Email          *string `json:"email,omitempty"`                     // Email identificador (opcional)
-	InboundTag     *string `json:"inbound_tag,omitempty"`              // Tag do inbound (opcional, default 'inbound-sshplus')
-	MaxConns       *int    `json:"max_conns,omitempty"`                 // Limite de conexões simultâneas (opcional, default 1)
+	UUID              string  `json:"uuid" validate:"required,uuid4"`
+	ExpirationDate    string  `json:"expiration_date" validate:"required"` // Data de expiração no formato ISO
+	Name              *string `json:"name,omitempty"`                      // Nome amigável do cliente (opcional)
+	Email             *string `json:"email,omitempty"`                     // Email identificador (opcional)
+	InboundTag        *string `json:"inbound_tag,omitempty"`               // Tag do inbound (opcional, default 'inbound-sshplus')
+	TrafficLimitBytes *int64  `json:"traffic_limit_bytes,omitempty" validate:"omitempty,min=0"`
+	MaxConns          *int    `json:"max_conns,omitempty"` // Limite de conexões simultâneas (opcional, default 1)
 }
 
 // XrayClient representa a estrutura de um cliente na tabela xray_clients do SQLite

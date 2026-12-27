@@ -163,7 +163,7 @@ func (h *SSHHandlers) CreateLegacyV2RayUsers(c *gin.Context) {
 			limit = *user.MaxConns
 		}
 		uuid := user.UUID
-		requests = append(requests, models.UserCreateRequest{Username: username, UUID: &uuid, Limit: &limit, ValidateDays: days})
+		requests = append(requests, models.UserCreateRequest{Username: username, UUID: &uuid, Limit: &limit, TrafficLimitBytes: user.TrafficLimitBytes, ValidateDays: days})
 	}
 	result := h.sshService.CreateUnifiedUsers(requests)
 	if err := h.syncV2RayClients(requests, result.Details); err != nil {
@@ -242,6 +242,10 @@ func (h *SSHHandlers) UpdateUser(c *gin.Context) {
 	if updateRequest.Limit != nil {
 		res := h.sshService.UpdateLimit(username, *updateRequest.Limit)
 		results = append(results, res)
+	}
+
+	if updateRequest.TrafficLimitBytes != nil {
+		results = append(results, h.sshService.UpdateTrafficLimit(username, *updateRequest.TrafficLimitBytes))
 	}
 
 	if updateRequest.UUID != nil {
@@ -389,6 +393,17 @@ func (h *SSHHandlers) CreateTestUser(c *gin.Context) {
 		return
 	}
 
+	var quotaRequests []struct {
+		TrafficLimitBytes *int64 `json:"traffic_limit_bytes"`
+	}
+	quotaJSON := trimmed
+	if trimmed[0] != '[' {
+		quotaJSON = append(append([]byte{'['}, trimmed...), ']')
+	}
+	if err := json.Unmarshal(quotaJSON, &quotaRequests); err != nil {
+		HandleBadRequest(c, "Dados de usuário teste inválidos: traffic_limit_bytes deve ser um inteiro em bytes")
+		return
+	}
 	var testRequests []models.UserTestRequest
 	if trimmed[0] == '[' {
 		// Array de testes (legado v2ray ou lote)
@@ -416,7 +431,9 @@ func (h *SSHHandlers) CreateTestUser(c *gin.Context) {
 	}
 
 	// Validar cada requisição de teste
-	for i, req := range testRequests {
+	for i := range testRequests {
+		testRequests[i].TrafficLimitBytes = quotaRequests[i].TrafficLimitBytes
+		req := testRequests[i]
 		if err := req.Validate(); err != nil {
 			HandleValidationError(c, "Dados de usuário teste inválidos", []models.ValidationError{
 				{
