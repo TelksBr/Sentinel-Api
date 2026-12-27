@@ -878,3 +878,7 @@ internal/
 ## Licença
 
 MIT
+
+## Reiniciar o consumo no VTProxy
+
+A partir da Sentinel 2.0.28 e VTProxy 2.3.90, envie POST /user/:username/traffic/reset com a mesma autenticação de PUT /user/:username. O corpo JSON contém operation_id com 32 dígitos hexadecimais minúsculos. Exemplo: `{"operation_id":"cc6ff3c40f82416faaf36957e1427eb5"}`. Gere um identificador novo por ação e reutilize-o em todas as tentativas da mesma ação. HTTP 200 confirma success=true e devolve operation_id. HTTP 503 indica ausência de confirmação do daemon em /run/proxy.sock. Repita com o mesmo ID, inclusive depois de reiniciar. Alterar traffic_limit_bytes via PUT preserva o consumo. O painel solicita o reset separadamente ao renovar.

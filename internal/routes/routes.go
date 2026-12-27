@@ -63,7 +63,8 @@ func SetupRoutes(sshService *services.SSHService, v2rayService *services.V2RaySe
 		// Rotas Unificadas de Usuários (/user) - Nova arquitetura unificada
 		user := authorized.Group("/user")
 		{
-			user.POST("", sshHandlers.CreateUsers)                       // POST /user (cria SSH, V2Ray-only ou Híbrido)
+			user.POST("", sshHandlers.CreateUsers) // POST /user (cria SSH, V2Ray-only ou Híbrido)
+			user.POST("/:username/traffic/reset", sshHandlers.ResetTraffic)
 			user.PUT("/:username", sshHandlers.UpdateUser)               // PUT /user/:username (aceita username ou UUID)
 			user.POST("/delete", sshHandlers.DeleteUsers)                // POST /user/delete (aceita usernames ou UUIDs)
 			user.POST("/delete_all", sshHandlers.DeleteAllUsers)         // POST /user/delete_all

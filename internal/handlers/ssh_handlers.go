@@ -19,9 +19,10 @@ import (
 
 // SSHHandlers implementa os handlers unificados de usuários (SSH, V2Ray-only e Híbridos)
 type SSHHandlers struct {
-	sshService   *services.SSHService
-	cronService  *cron.CronjobService
-	v2rayService *services.V2RayService
+	trafficSocket string
+	sshService    *services.SSHService
+	cronService   *cron.CronjobService
+	v2rayService  *services.V2RayService
 }
 
 // UserHandlers alias para SSHHandlers

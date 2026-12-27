@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Sentinel API",
-    "description": "Coleção da Sentinel API: contas SSH/V2Ray unificadas, sincronização condicional com JSON Xray/V2Ray, onlines V2Ray derivados do tracker VTProxy e rotas legadas anotadas.\n\ntraffic_limit_bytes é a cota acumulada de upload + download, em bytes (1073741824 = 1 GiB), compartilhada por usuário no VTProxy. Valor positivo define o teto; 0 remove o limite; omitido ou null preserva a cota existente e deixa contas novas ilimitadas. Alterar a cota ou renovar a conta não zera o consumo. O VTProxy lê o GECOS do /etc/passwd sem restart; esta cota não é fiscalizada pelo Xray/V2Ray externo via JSON/SQLite. Valores negativos, fracionários, strings e valores acima de int64 são rejeitados. Para valores acima de Number.MAX_SAFE_INTEGER em clientes JavaScript, preserve o inteiro exato no JSON enviado.",
+    "description": "Coleção da Sentinel API: contas SSH/V2Ray unificadas, sincronização condicional com JSON Xray/V2Ray, onlines V2Ray derivados do tracker VTProxy e rotas legadas anotadas.\n\ntraffic_limit_bytes é a cota acumulada de upload + download, em bytes (1073741824 = 1 GiB), compartilhada por usuário no VTProxy. Valor positivo define o teto; 0 remove o limite; omitido ou null preserva a cota existente e deixa contas novas ilimitadas. O PUT de cota ou validade preserva o consumo. O painel solicita o reset separadamente por padrão na renovação. O VTProxy lê o GECOS do /etc/passwd sem restart; esta cota não é fiscalizada pelo Xray/V2Ray externo via JSON/SQLite. Valores negativos, fracionários, strings e valores acima de int64 são rejeitados. Para valores acima de Number.MAX_SAFE_INTEGER em clientes JavaScript, preserve o inteiro exato no JSON enviado.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
     "version": "2.0.0"
   },
@@ -15,9 +15,24 @@
       "key": "apiKey",
       "value": "sua-chave-api-aqui",
       "type": "string"
-    }
+    },
+    {"key": "username", "value": "", "type": "string"},
+    {"key": "trafficOperationId", "value": "", "type": "string"}
   ],
   "item": [
+    {
+      "name": "Zerar consumo por conta (repetição segura)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {"key": "Authorization", "value": "Bearer {{apiKey}}"},
+          {"key": "Content-Type", "value": "application/json"}
+        ],
+        "url": "{{baseUrl}}/user/{{username}}/traffic/reset",
+        "body": {"mode": "raw", "raw": "{\"operation_id\":\"{{trafficOperationId}}\"}"},
+        "description": "Defina username e trafficOperationId (32 dígitos hexadecimais minúsculos). Gere um ID por reset e mantenha o ID nas tentativas, inclusive após timeout. Requer VTProxy 2.3.90."
+      }
+    },
     {
       "name": "Health Check",
       "request": {
@@ -198,7 +213,7 @@
               "host": ["{{baseUrl}}"],
               "path": ["user"]
             },
-            "description": "Cria um ou mais usuários em lote. Suporta SSH-only (com password), V2Ray-only (com uuid e sem password - cria nologin) ou Híbrido (com password e uuid). Tudo gravado direto em /etc/passwd e /etc/shadow.\n\ntraffic_limit_bytes é a cota acumulada de upload + download, em bytes (1073741824 = 1 GiB), compartilhada por usuário no VTProxy. Valor positivo define o teto; 0 remove o limite; omitido ou null preserva a cota existente e deixa contas novas ilimitadas. Alterar a cota ou renovar a conta não zera o consumo. O VTProxy lê o GECOS do /etc/passwd sem restart; esta cota não é fiscalizada pelo Xray/V2Ray externo via JSON/SQLite."
+            "description": "Cria um ou mais usuários em lote. Suporta SSH-only (com password), V2Ray-only (com uuid e sem password - cria nologin) ou Híbrido (com password e uuid). Tudo gravado direto em /etc/passwd e /etc/shadow.\n\ntraffic_limit_bytes é a cota acumulada de upload + download, em bytes (1073741824 = 1 GiB), compartilhada por usuário no VTProxy. Valor positivo define o teto; 0 remove o limite; omitido ou null preserva a cota existente e deixa contas novas ilimitadas. O PUT de cota ou validade preserva o consumo. O painel solicita o reset separadamente por padrão na renovação. O VTProxy lê o GECOS do /etc/passwd sem restart; esta cota não é fiscalizada pelo Xray/V2Ray externo via JSON/SQLite."
           }
         },
         {
@@ -226,7 +241,7 @@
               "host": ["{{baseUrl}}"],
               "path": ["user", "test"]
             },
-            "description": "Cria um usuário temporário (SSH, V2Ray-only ou híbrido) com agendamento automático de remoção (campo time em horas).\n\ntraffic_limit_bytes é a cota acumulada de upload + download, em bytes (1073741824 = 1 GiB), compartilhada por usuário no VTProxy. Valor positivo define o teto; 0 remove o limite; omitido ou null preserva a cota existente e deixa contas novas ilimitadas. Alterar a cota ou renovar a conta não zera o consumo. O VTProxy lê o GECOS do /etc/passwd sem restart; esta cota não é fiscalizada pelo Xray/V2Ray externo via JSON/SQLite."
+            "description": "Cria um usuário temporário (SSH, V2Ray-only ou híbrido) com agendamento automático de remoção (campo time em horas).\n\ntraffic_limit_bytes é a cota acumulada de upload + download, em bytes (1073741824 = 1 GiB), compartilhada por usuário no VTProxy. Valor positivo define o teto; 0 remove o limite; omitido ou null preserva a cota existente e deixa contas novas ilimitadas. O PUT de cota ou validade preserva o consumo. O painel solicita o reset separadamente por padrão na renovação. O VTProxy lê o GECOS do /etc/passwd sem restart; esta cota não é fiscalizada pelo Xray/V2Ray externo via JSON/SQLite."
           }
         },
         {
@@ -254,7 +269,7 @@
               "host": ["{{baseUrl}}"],
               "path": ["user", "usuario_ssh"]
             },
-            "description": "Atualiza qualquer combinação de validade, limite de conexões, cota de tráfego, senha e UUID. Campos omitidos são preservados.\n\ntraffic_limit_bytes é a cota acumulada de upload + download, em bytes (1073741824 = 1 GiB), compartilhada por usuário no VTProxy. Valor positivo define o teto; 0 remove o limite; omitido ou null preserva a cota existente e deixa contas novas ilimitadas. Alterar a cota ou renovar a conta não zera o consumo. O VTProxy lê o GECOS do /etc/passwd sem restart; esta cota não é fiscalizada pelo Xray/V2Ray externo via JSON/SQLite."
+            "description": "Atualiza qualquer combinação de validade, limite de conexões, cota de tráfego, senha e UUID. Campos omitidos são preservados.\n\ntraffic_limit_bytes é a cota acumulada de upload + download, em bytes (1073741824 = 1 GiB), compartilhada por usuário no VTProxy. Valor positivo define o teto; 0 remove o limite; omitido ou null preserva a cota existente e deixa contas novas ilimitadas. O PUT de cota ou validade preserva o consumo. O painel solicita o reset separadamente por padrão na renovação. O VTProxy lê o GECOS do /etc/passwd sem restart; esta cota não é fiscalizada pelo Xray/V2Ray externo via JSON/SQLite."
           }
         },
         {
@@ -292,7 +307,7 @@
                 "usuario_ssh"
               ]
             },
-            "description": "Altera somente o teto acumulado para 2 GiB; mantém senha, validade, conexões e UUID.\n\ntraffic_limit_bytes é a cota acumulada de upload + download, em bytes (1073741824 = 1 GiB), compartilhada por usuário no VTProxy. Valor positivo define o teto; 0 remove o limite; omitido ou null preserva a cota existente e deixa contas novas ilimitadas. Alterar a cota ou renovar a conta não zera o consumo. O VTProxy lê o GECOS do /etc/passwd sem restart; esta cota não é fiscalizada pelo Xray/V2Ray externo via JSON/SQLite."
+            "description": "Altera somente o teto acumulado para 2 GiB; mantém senha, validade, conexões e UUID.\n\ntraffic_limit_bytes é a cota acumulada de upload + download, em bytes (1073741824 = 1 GiB), compartilhada por usuário no VTProxy. Valor positivo define o teto; 0 remove o limite; omitido ou null preserva a cota existente e deixa contas novas ilimitadas. O PUT de cota ou validade preserva o consumo. O painel solicita o reset separadamente por padrão na renovação. O VTProxy lê o GECOS do /etc/passwd sem restart; esta cota não é fiscalizada pelo Xray/V2Ray externo via JSON/SQLite."
           }
         },
         {
@@ -330,7 +345,7 @@
                 "usuario_ssh"
               ]
             },
-            "description": "Remove a cota com zero explícito. O consumo já registrado no ledger do VTProxy permanece.\n\ntraffic_limit_bytes é a cota acumulada de upload + download, em bytes (1073741824 = 1 GiB), compartilhada por usuário no VTProxy. Valor positivo define o teto; 0 remove o limite; omitido ou null preserva a cota existente e deixa contas novas ilimitadas. Alterar a cota ou renovar a conta não zera o consumo. O VTProxy lê o GECOS do /etc/passwd sem restart; esta cota não é fiscalizada pelo Xray/V2Ray externo via JSON/SQLite."
+            "description": "Remove a cota com zero explícito. O consumo já registrado no ledger do VTProxy permanece.\n\ntraffic_limit_bytes é a cota acumulada de upload + download, em bytes (1073741824 = 1 GiB), compartilhada por usuário no VTProxy. Valor positivo define o teto; 0 remove o limite; omitido ou null preserva a cota existente e deixa contas novas ilimitadas. O PUT de cota ou validade preserva o consumo. O painel solicita o reset separadamente por padrão na renovação. O VTProxy lê o GECOS do /etc/passwd sem restart; esta cota não é fiscalizada pelo Xray/V2Ray externo via JSON/SQLite."
           }
         },
         {
@@ -368,7 +383,7 @@
                 "550e8400-e29b-41d4-a716-446655440000"
               ]
             },
-            "description": "Resolve o UUID para a conta Unix e define cota de 1 GiB.\n\ntraffic_limit_bytes é a cota acumulada de upload + download, em bytes (1073741824 = 1 GiB), compartilhada por usuário no VTProxy. Valor positivo define o teto; 0 remove o limite; omitido ou null preserva a cota existente e deixa contas novas ilimitadas. Alterar a cota ou renovar a conta não zera o consumo. O VTProxy lê o GECOS do /etc/passwd sem restart; esta cota não é fiscalizada pelo Xray/V2Ray externo via JSON/SQLite."
+            "description": "Resolve o UUID para a conta Unix e define cota de 1 GiB.\n\ntraffic_limit_bytes é a cota acumulada de upload + download, em bytes (1073741824 = 1 GiB), compartilhada por usuário no VTProxy. Valor positivo define o teto; 0 remove o limite; omitido ou null preserva a cota existente e deixa contas novas ilimitadas. O PUT de cota ou validade preserva o consumo. O painel solicita o reset separadamente por padrão na renovação. O VTProxy lê o GECOS do /etc/passwd sem restart; esta cota não é fiscalizada pelo Xray/V2Ray externo via JSON/SQLite."
           }
         },
         {
@@ -406,7 +421,7 @@
                 "usuario1"
               ]
             },
-            "description": "O alias SSH usa o mesmo handler unificado de atualização.\n\ntraffic_limit_bytes é a cota acumulada de upload + download, em bytes (1073741824 = 1 GiB), compartilhada por usuário no VTProxy. Valor positivo define o teto; 0 remove o limite; omitido ou null preserva a cota existente e deixa contas novas ilimitadas. Alterar a cota ou renovar a conta não zera o consumo. O VTProxy lê o GECOS do /etc/passwd sem restart; esta cota não é fiscalizada pelo Xray/V2Ray externo via JSON/SQLite."
+            "description": "O alias SSH usa o mesmo handler unificado de atualização.\n\ntraffic_limit_bytes é a cota acumulada de upload + download, em bytes (1073741824 = 1 GiB), compartilhada por usuário no VTProxy. Valor positivo define o teto; 0 remove o limite; omitido ou null preserva a cota existente e deixa contas novas ilimitadas. O PUT de cota ou validade preserva o consumo. O painel solicita o reset separadamente por padrão na renovação. O VTProxy lê o GECOS do /etc/passwd sem restart; esta cota não é fiscalizada pelo Xray/V2Ray externo via JSON/SQLite."
           }
         },
         {
@@ -444,7 +459,7 @@
                 "550e8400-e29b-41d4-a716-446655440000"
               ]
             },
-            "description": "O alias legado resolve o UUID e grava a cota no passwd, consumida pelo VTProxy.\n\ntraffic_limit_bytes é a cota acumulada de upload + download, em bytes (1073741824 = 1 GiB), compartilhada por usuário no VTProxy. Valor positivo define o teto; 0 remove o limite; omitido ou null preserva a cota existente e deixa contas novas ilimitadas. Alterar a cota ou renovar a conta não zera o consumo. O VTProxy lê o GECOS do /etc/passwd sem restart; esta cota não é fiscalizada pelo Xray/V2Ray externo via JSON/SQLite."
+            "description": "O alias legado resolve o UUID e grava a cota no passwd, consumida pelo VTProxy.\n\ntraffic_limit_bytes é a cota acumulada de upload + download, em bytes (1073741824 = 1 GiB), compartilhada por usuário no VTProxy. Valor positivo define o teto; 0 remove o limite; omitido ou null preserva a cota existente e deixa contas novas ilimitadas. O PUT de cota ou validade preserva o consumo. O painel solicita o reset separadamente por padrão na renovação. O VTProxy lê o GECOS do /etc/passwd sem restart; esta cota não é fiscalizada pelo Xray/V2Ray externo via JSON/SQLite."
           }
         },
         {
@@ -618,7 +633,7 @@
               "host": ["{{baseUrl}}"],
               "path": ["ssh_user"]
             },
-            "description": "Cria um ou mais usuários SSH\n\ntraffic_limit_bytes é a cota acumulada de upload + download, em bytes (1073741824 = 1 GiB), compartilhada por usuário no VTProxy. Valor positivo define o teto; 0 remove o limite; omitido ou null preserva a cota existente e deixa contas novas ilimitadas. Alterar a cota ou renovar a conta não zera o consumo. O VTProxy lê o GECOS do /etc/passwd sem restart; esta cota não é fiscalizada pelo Xray/V2Ray externo via JSON/SQLite."
+            "description": "Cria um ou mais usuários SSH\n\ntraffic_limit_bytes é a cota acumulada de upload + download, em bytes (1073741824 = 1 GiB), compartilhada por usuário no VTProxy. Valor positivo define o teto; 0 remove o limite; omitido ou null preserva a cota existente e deixa contas novas ilimitadas. O PUT de cota ou validade preserva o consumo. O painel solicita o reset separadamente por padrão na renovação. O VTProxy lê o GECOS do /etc/passwd sem restart; esta cota não é fiscalizada pelo Xray/V2Ray externo via JSON/SQLite."
           }
         },
         {
@@ -646,7 +661,7 @@
               "host": ["{{baseUrl}}"],
               "path": ["ssh_user", "test"]
             },
-            "description": "Cria usuário SSH de teste com remoção agendada de 1 a 72 horas; o shadow usa 4 dias como margem de segurança.\n\ntraffic_limit_bytes é a cota acumulada de upload + download, em bytes (1073741824 = 1 GiB), compartilhada por usuário no VTProxy. Valor positivo define o teto; 0 remove o limite; omitido ou null preserva a cota existente e deixa contas novas ilimitadas. Alterar a cota ou renovar a conta não zera o consumo. O VTProxy lê o GECOS do /etc/passwd sem restart; esta cota não é fiscalizada pelo Xray/V2Ray externo via JSON/SQLite."
+            "description": "Cria usuário SSH de teste com remoção agendada de 1 a 72 horas; o shadow usa 4 dias como margem de segurança.\n\ntraffic_limit_bytes é a cota acumulada de upload + download, em bytes (1073741824 = 1 GiB), compartilhada por usuário no VTProxy. Valor positivo define o teto; 0 remove o limite; omitido ou null preserva a cota existente e deixa contas novas ilimitadas. O PUT de cota ou validade preserva o consumo. O painel solicita o reset separadamente por padrão na renovação. O VTProxy lê o GECOS do /etc/passwd sem restart; esta cota não é fiscalizada pelo Xray/V2Ray externo via JSON/SQLite."
           }
         },
         {
@@ -907,7 +922,7 @@
               "host": ["{{baseUrl}}"],
               "path": ["v2ray_user"]
             },
-            "description": "Payload legado, criação unificada em /etc/passwd e /etc/shadow. Se Xray/V2Ray estiver ativo com config.json, sincroniza também o JSON e recarrega o serviço (restart como fallback).\n\ntraffic_limit_bytes é a cota acumulada de upload + download, em bytes (1073741824 = 1 GiB), compartilhada por usuário no VTProxy. Valor positivo define o teto; 0 remove o limite; omitido ou null preserva a cota existente e deixa contas novas ilimitadas. Alterar a cota ou renovar a conta não zera o consumo. O VTProxy lê o GECOS do /etc/passwd sem restart; esta cota não é fiscalizada pelo Xray/V2Ray externo via JSON/SQLite."
+            "description": "Payload legado, criação unificada em /etc/passwd e /etc/shadow. Se Xray/V2Ray estiver ativo com config.json, sincroniza também o JSON e recarrega o serviço (restart como fallback).\n\ntraffic_limit_bytes é a cota acumulada de upload + download, em bytes (1073741824 = 1 GiB), compartilhada por usuário no VTProxy. Valor positivo define o teto; 0 remove o limite; omitido ou null preserva a cota existente e deixa contas novas ilimitadas. O PUT de cota ou validade preserva o consumo. O painel solicita o reset separadamente por padrão na renovação. O VTProxy lê o GECOS do /etc/passwd sem restart; esta cota não é fiscalizada pelo Xray/V2Ray externo via JSON/SQLite."
           }
         },
         {
@@ -935,7 +950,7 @@
               "host": ["{{baseUrl}}"],
               "path": ["v2ray", "test"]
             },
-            "description": "Alias legado do fluxo de teste unificado; cria a conta Unix e sincroniza JSON quando houver Xray/V2Ray ativo com config.json.\n\ntraffic_limit_bytes é a cota acumulada de upload + download, em bytes (1073741824 = 1 GiB), compartilhada por usuário no VTProxy. Valor positivo define o teto; 0 remove o limite; omitido ou null preserva a cota existente e deixa contas novas ilimitadas. Alterar a cota ou renovar a conta não zera o consumo. O VTProxy lê o GECOS do /etc/passwd sem restart; esta cota não é fiscalizada pelo Xray/V2Ray externo via JSON/SQLite."
+            "description": "Alias legado do fluxo de teste unificado; cria a conta Unix e sincroniza JSON quando houver Xray/V2Ray ativo com config.json.\n\ntraffic_limit_bytes é a cota acumulada de upload + download, em bytes (1073741824 = 1 GiB), compartilhada por usuário no VTProxy. Valor positivo define o teto; 0 remove o limite; omitido ou null preserva a cota existente e deixa contas novas ilimitadas. O PUT de cota ou validade preserva o consumo. O painel solicita o reset separadamente por padrão na renovação. O VTProxy lê o GECOS do /etc/passwd sem restart; esta cota não é fiscalizada pelo Xray/V2Ray externo via JSON/SQLite."
           }
         },
         {
