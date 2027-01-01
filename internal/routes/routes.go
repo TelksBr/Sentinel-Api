@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"net/http"
 	"os"
 	"time"
 
@@ -11,6 +12,27 @@ import (
 
 	"github.com/gin-gonic/gin"
 )
+
+const (
+	onlinesPath   = "/onlines"
+	resourcesPath = "/system/resources"
+)
+
+func publicMonitorCORS(c *gin.Context) {
+	// FullPath só identifica rotas registradas, inclusive no preflight.
+	switch c.FullPath() {
+	case onlinesPath, resourcesPath:
+		c.Header("Access-Control-Allow-Origin", "*")
+	}
+	c.Next()
+}
+
+func monitorPreflight(c *gin.Context) {
+	c.Header("Access-Control-Allow-Methods", "GET")
+	c.Header("Access-Control-Allow-Headers", "Cache-Control, Pragma")
+	c.Header("Access-Control-Max-Age", "600")
+	c.Status(http.StatusNoContent)
+}
 
 // SetupRoutes configura todas as rotas da API
 func SetupRoutes(sshService *services.SSHService, v2rayService *services.V2RayService, monitorService *services.MonitorService, cronService *cron.CronjobService, authMiddleware *middleware.AuthMiddleware, version ...string) *gin.Engine {
@@ -25,7 +47,7 @@ func SetupRoutes(sshService *services.SSHService, v2rayService *services.V2RaySe
 	if os.Getenv("SENTINEL_LOG_SILENT") != "true" {
 		r.Use(gin.Logger())
 	}
-	r.Use(gin.Recovery())
+	r.Use(gin.Recovery(), publicMonitorCORS)
 
 	// Rate limiter global: 60 requests/min por IP
 	rateLimiter := middleware.NewRateLimiter(60, 1*time.Minute)
@@ -53,8 +75,10 @@ func SetupRoutes(sshService *services.SSHService, v2rayService *services.V2RaySe
 
 	// Rotas públicas (sem autenticação) — mantidas públicas para evitar
 	// exposição do token em frontends com hardcode
-	r.GET("/onlines", monitorHandlers.GetOnlineUsers)              // GET /onlines
-	r.GET("/system/resources", monitorHandlers.GetSystemResources) // GET /system/resources
+	r.GET(onlinesPath, monitorHandlers.GetOnlineUsers)
+	r.OPTIONS(onlinesPath, monitorPreflight)
+	r.GET(resourcesPath, monitorHandlers.GetSystemResources)
+	r.OPTIONS(resourcesPath, monitorPreflight)
 
 	// Aplicar middleware de autenticação para rotas protegidas
 	authorized := r.Group("/")
